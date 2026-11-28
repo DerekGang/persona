@@ -79,6 +79,14 @@ describe("sidebar usage card setting", () => {
     expect(document.body.textContent).toContain("账号 a");
   });
 
+  it("keeps a notice-only extension visible even when no quota bar earns the card", async () => {
+    accounts = [{ id: "cool", provider: "claude", name: "冷却席位", sampled_at: new Date().toISOString(), windows: [], notice: "冷却中 · 20 分钟后恢复" }];
+    await act(async () => root.render(<SidebarUsage />));
+    expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+    expect(host.querySelector('[data-usage-notice-strip="cool"]')).not.toBeNull();
+    expect(host.textContent).toContain("冷却中 · 20 分钟后恢复");
+  });
+
   it("keeps provider setup reachable from Settings with no quota accounts", async () => {
     accounts = [];
     await act(async () => root.render(<UsageSettingsRow />));

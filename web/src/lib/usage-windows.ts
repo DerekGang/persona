@@ -486,8 +486,9 @@ export function sidebarUsageNeedsAttention(
   pinnedIds: readonly string[] = [],
   now = Date.now(),
 ): boolean {
-  const { items } = selectSidebarUsageItems(liveAccounts(accounts, now), pinnedIds);
-  return items.some((item) => {
+  const live = liveAccounts(accounts, now);
+  const { items } = selectSidebarUsageItems(live, pinnedIds);
+  if (items.some((item) => {
     const a = item.account;
     if (item.kind === "balance") {
       const amount = a.balance ? Number(a.balance.amount) : NaN;
@@ -499,7 +500,9 @@ export function sidebarUsageNeedsAttention(
     }
     const tightest = tightestRemaining(a);
     return remainingTone(tightest.remaining, tightest.reserve) !== "green";
-  });
+  })) return true;
+  // A notice/headline-only extension has no window to rank, but UsageBars draws it directly when it has something to say.
+  return live.some((a) => Boolean(a.notice?.trim() || a.headline?.trim() || a.problem));
 }
 
 /** Choose which live accounts appear in the collapsed sidebar strip (account-level projection of `selectSidebarUsageItems`). */
