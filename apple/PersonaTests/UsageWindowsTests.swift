@@ -141,6 +141,30 @@ struct UsageWindowsTests {
         #expect(UsageWindows.top([sixteen, five, fifteen], n: 3).map(\.id) == ["five", "fifteen", "sixteen"])
     }
 
+    @Test func modelOnlyPoolsUseTheLeastConstrainedPoolLikeWeb() {
+        let exhausted = win("5h", 300, used: 100, left: 60, model: "Fable", protect: 100)
+        let healthy = win("5h", 300, used: 30, left: 60, model: "Opus", protect: 100)
+        let split = UsageAccount(id: "split", provider: "claude", name: "Split",
+                                 windows: [exhausted, healthy], sampledAt: now)
+        #expect(UsageWindows.headroom(exhausted) == 0)
+        #expect(UsageWindows.headroom(healthy) == 70)
+        #expect(UsageWindows.headroom(split) == 70, "the healthy model pool must win, as web tightestRemaining does")
+        #expect(!UsageWindows.needsAttention(split))
+        let tight = UsageAccount(id: "tight", provider: "codex", name: "Tight",
+                                 windows: [win("5h", 300, used: 85, left: 60)], sampledAt: now)
+        #expect(UsageWindows.top([split, tight]).map(\.id) == ["tight", "split"])
+
+        let tiedNames = UsageAccount(id: "tied", provider: "claude", name: "Tied",
+                                     windows: [exhausted, { var w = healthy; w.model = "  OPUS  "; return w }()], sampledAt: now)
+        #expect(UsageWindows.headroom(tiedNames) == 70, "model names are grouped after trimming and lowercasing")
+
+        let protectedPlan = UsageAccount(
+            id: "plan", provider: "claude", name: "Plan",
+            windows: [win("5h", 300, used: 70, left: 60, protect: 75), exhausted], sampledAt: now)
+        #expect(UsageWindows.headroom(protectedPlan) == 5, "a plan window takes precedence over model-only pools")
+        #expect(UsageWindows.headroom(UsageAccount(id: "empty", provider: "codex", name: "Empty", windows: [], sampledAt: now)) == 100)
+    }
+
     @Test func sidebarAttentionUsesTheExistingHeadroomBand() {
         let calm = UsageAccount(id: "calm", provider: "codex", name: "Calm", windows: [win("5h", 300, used: 60, left: 60)], sampledAt: now)
         let near = UsageAccount(id: "near", provider: "claude", name: "Near", windows: [win("5h", 300, used: 81, left: 60)], sampledAt: now)

@@ -19,11 +19,11 @@ struct FeishuGroupAccessSections: View {
                 sharingSection(access)
                 if sharingOpen {
                     modeSection(access)
-                    if access.policy.mode != .ownerOnly { groupsSection(access) }
-                    if access.policy.mode == .allowlist { peopleSection(access) }
+                    if access.policy.showsAllowedGroups { groupsSection(access) }
+                    if access.policy.showsAllowedPeople { peopleSection(access) }
                     if !access.recentRequests.isEmpty { requestsSection(access) }
                     blockedSection(access)
-                    if access.policy.mode != .ownerOnly { toolsSection(access) }
+                    if access.policy.showsGuestTools { toolsSection(access) }
                 }
             } else if let e = model.loadError {
                 Section(String(localized: "Group Access")) {

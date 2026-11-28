@@ -233,11 +233,19 @@ public nonisolated enum UsageWindows {
         (w.protectPercent ?? 100) - w.usedPercent
     }
 
-    /// The least headroom among an account's relevant windows. As with `fullest`, a per-model allowance does not count
-    /// while the plan's own windows exist.
+    /// The account's tightest relevant headroom, following the web's `tightestRemaining`: a per-model allowance does not
+    /// count while the plan's own windows exist. With only per-model pools, each pool takes its tightest window and the
+    /// account takes the least-constrained pool, so one exhausted model does not make the account look tight.
     public static func headroom(_ a: UsageAccount) -> Double {
-        let plan = a.windows.filter { $0.model == nil }
-        return (plan.isEmpty ? a.windows : plan).map { headroom($0) }.min() ?? 0
+        guard !a.windows.isEmpty else { return 100 }
+        let plan = a.windows.filter { ($0.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !plan.isEmpty { return plan.map { headroom($0) }.min() ?? 100 }
+        var pools: [String: Double] = [:]
+        for window in a.windows {
+            let model = (window.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            pools[model] = min(pools[model] ?? headroom(window), headroom(window))
+        }
+        return pools.values.max() ?? 100
     }
 
     /// Whether the sidebar should surface this account: one of its plan windows (or only a model's when there is no

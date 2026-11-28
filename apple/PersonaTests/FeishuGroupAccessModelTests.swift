@@ -76,9 +76,27 @@ import Testing
             mode: .ownerOnly, allowedUsers: [], allowedChats: [], blockedUsers: [], blockedChats: [],
             guestTools: [], perChatHourly: 20)
         #expect(!clean.sharingConfigured)
-        #expect(FeishuGroupAccessPolicy(
-            mode: .ownerOnly, allowedUsers: [FeishuGroupUser(openID: "ou_x")], allowedChats: [], blockedUsers: [],
-            blockedChats: [], guestTools: [], perChatHourly: 20).sharingConfigured)
+    }
+
+    @Test func ownerOnlySavedListsDoNotAutoOpenButRemainReachable() {
+        let saved = FeishuGroupAccessPolicy(
+            mode: .ownerOnly,
+            allowedUsers: [FeishuGroupUser(openID: "ou_x", name: "Teammate A")],
+            allowedChats: [FeishuGroupChat(chatID: "oc_x", name: "Project")],
+            blockedUsers: [], blockedChats: [], guestTools: ["wiki_search"], perChatHourly: 20)
+        #expect(!saved.sharingConfigured, "owner-only saved allowlists and tools do not auto-open hidden controls")
+        #expect(saved.showsAllowedGroups)
+        #expect(saved.showsAllowedPeople)
+        #expect(saved.showsGuestTools)
+
+        let groupMode = FeishuGroupAccessPolicy(
+            mode: .everyoneInAllowedChats, allowedUsers: [], allowedChats: [], blockedUsers: [], blockedChats: [],
+            guestTools: [], perChatHourly: 20)
+        #expect(groupMode.sharingConfigured)
+        let blocked = FeishuGroupAccessPolicy(
+            mode: .ownerOnly, allowedUsers: [], allowedChats: [FeishuGroupChat(chatID: "oc_x")],
+            blockedUsers: [FeishuGroupUser(openID: "ou_blocked")], blockedChats: [], guestTools: [], perChatHourly: 20)
+        #expect(blocked.sharingConfigured)
     }
 
     /// An older hub (404): nothing is drawn, and nothing is wrong. Anything else is a real failure.

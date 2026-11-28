@@ -49,12 +49,16 @@ nonisolated struct FeishuGroupAccessPolicy: Codable, Equatable, Sendable {
     var guestTools: [String]
     var perChatHourly: Int
 
-    /// Anything that must stay visible and editable when "Share with others" opens: another mode, an allowlist or tool,
-    /// or a saved block. A clean owner-only policy is the default clean view.
+    /// Whether sharing should open by itself: a group-sharing mode, or a saved block. Allowlists and tools saved under
+    /// owner-only stay stored but do not open hidden controls; opening the disclosure reveals them.
     var sharingConfigured: Bool {
-        mode != .ownerOnly || !allowedUsers.isEmpty || !allowedChats.isEmpty || !blockedUsers.isEmpty ||
-            !blockedChats.isEmpty || !guestTools.isEmpty
+        mode != .ownerOnly || !blockedUsers.isEmpty || !blockedChats.isEmpty
     }
+
+    /// Saved values remain reachable when the disclosure is open, even while owner-only mode makes them dormant.
+    var showsAllowedGroups: Bool { mode != .ownerOnly || !allowedChats.isEmpty }
+    var showsAllowedPeople: Bool { mode == .allowlist || !allowedUsers.isEmpty }
+    var showsGuestTools: Bool { mode != .ownerOnly || !guestTools.isEmpty }
 
     enum CodingKeys: String, CodingKey {
         case mode
