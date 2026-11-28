@@ -3,6 +3,7 @@ package persona.feature.agents
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
+import persona.core.domain.engines.canRenameTab
 import persona.core.domain.sort.AgentPreferences
 import persona.core.domain.sort.toggleMute
 import persona.core.domain.sort.togglePin
@@ -101,8 +102,13 @@ internal class AgentOperationsState(private val api: AgentOperations, private va
         } finally { mutable.value = mutable.value.copy(busy = false) }
     }
 
-    suspend fun session(session: Session, requested: AgentSessionEdit, unified: Boolean = false) = mutex.withLock {
-        val rename = SessionRename.changes(session, requested.title, requested.tab, unified = unified)
+    suspend fun session(
+        session: Session,
+        requested: AgentSessionEdit,
+        unified: Boolean = false,
+        canRenameTab: Boolean = session.canRenameTab(),
+    ) = mutex.withLock {
+        val rename = SessionRename.changes(session, requested.title, requested.tab, unified = unified, canRenameTab = canRenameTab)
         if (!requested.removes && !rename.changed) return@withLock
         val edit = if (requested.removes) requested else AgentSessionEdit(rename.title, rename.tabName)
         val key = session.key

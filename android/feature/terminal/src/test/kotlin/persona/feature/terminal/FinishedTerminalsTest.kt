@@ -8,19 +8,21 @@ import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.domain.engines.HostAbilities
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FinishedTerminalsTest {
     @Test fun retainedAgentsUseTheirTitleAndSessionWhilePlainTerminalsNameTheirProgram() {
         val item = JsonCodec.decodeFromString<PaneItem>("""{"pane":"w1:p1","agent_session":"s","foreground":"zsh","cwd":"/home/me/project"}""")
         val session = Session(machineId = "desk~second", sessionId = "s", title = "Review release")
-        val finished = pane("desk~second", item, session, "/home/me")
+        val finished = pane("desk~second", item, session, "/home/me", HostAbilities.ALL)
         assertTrue(finished.finished)
         assertEquals(session.key, finished.key)
         assertEquals("Review release", finished.title)
         assertEquals("zsh · project", finished.detail)
         assertTrue(finished.canClose)
-        val plain = pane("desk", item.copy(agentSession = null, foreground = "vim", title = "old title"), null, "/home/me")
+        val plain = pane("desk", item.copy(agentSession = null, foreground = "vim", title = "old title"), null,
+            "/home/me", HostAbilities.ALL)
         assertFalse(plain.finished)
         assertEquals("pane:w1:p1", plain.key.sessionId)
         assertEquals("", plain.title)

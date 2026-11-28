@@ -47,6 +47,9 @@ internal class AgentsSessionRenamer(
     override suspend fun rename(session: Session, title: String?, tabName: String?): Boolean =
         applyRename(session, SessionRename.changes(session, title, tabName))
 
+    override suspend fun renameEdit(session: Session, edit: SessionRename): Boolean =
+        applyRename(session, edit)
+
     override suspend fun renameUnified(session: Session, name: String): Boolean =
         applyRename(session, SessionRename.unifiedChanges(session, name))
 

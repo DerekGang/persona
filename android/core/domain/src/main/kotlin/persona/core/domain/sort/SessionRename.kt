@@ -1,9 +1,10 @@
 package persona.core.domain.sort
 
 import persona.core.contracts.Session
+import persona.core.domain.engines.canRenameTab
 import kotlinx.coroutines.flow.Flow
 
-/** A blank field leaves its remote value untouched. Tab names require an actual herdr pane. */
+/** A blank field leaves its remote value untouched. A tab name requires a pane whose host reports rename. */
 data class SessionRename(val title: String? = null, val tabName: String? = null) {
     val changed: Boolean get() = title != null || tabName != null
     fun apply(session: Session): Session = session.copy(title = title ?: session.title, slotName = tabName ?: session.slotName)
@@ -11,11 +12,17 @@ data class SessionRename(val title: String? = null, val tabName: String? = null)
         (tabName == null || session.slotName == tabName)
 
     companion object {
-        fun changes(session: Session, title: String?, tabName: String?, unified: Boolean = false): SessionRename {
+        fun changes(
+            session: Session,
+            title: String?,
+            tabName: String?,
+            unified: Boolean = false,
+            canRenameTab: Boolean = session.canRenameTab(),
+        ): SessionRename {
             if (unified) return unifiedChanges(session, tabName ?: title)
             return SessionRename(
                 title?.trim()?.takeIf { it.isNotEmpty() && it != session.title },
-                tabName?.trim()?.takeIf { !session.paneId.isNullOrBlank() && it.isNotEmpty() && it != session.slotName },
+                tabName?.trim()?.takeIf { canRenameTab && it.isNotEmpty() && it != session.slotName },
             )
         }
 
@@ -38,8 +45,15 @@ data class SessionRename(val title: String? = null, val tabName: String? = null)
 interface SessionRenamer {
     fun project(source: Flow<List<Session>>): Flow<List<Session>>
     suspend fun rename(session: Session, title: String?, tabName: String?): Boolean
+    /**
+     * Applies an edit whose fields were already admitted with the caller's latest [SessionRename] predicates. The
+     * default keeps test and older callers source-compatible; the real renamer must not re-check against an empty
+     * abilities snapshot, or a host that reports rename cannot rename its tab.
+     */
+    suspend fun renameEdit(session: Session, edit: SessionRename): Boolean =
+        rename(session, edit.title, edit.tabName)
     suspend fun renameUnified(session: Session, name: String): Boolean {
         val edit = SessionRename.unifiedChanges(session, name)
-        return if (edit.changed) rename(session, edit.title, edit.tabName) else false
+        return if (edit.changed) renameEdit(session, edit) else false
     }
 }

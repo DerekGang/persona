@@ -5,6 +5,10 @@ import persona.core.contracts.CoreText
 import persona.core.contracts.AgentState
 import persona.core.contracts.Session
 import persona.core.contracts.Interaction
+import persona.core.domain.engines.HostAbilities
+import persona.core.domain.engines.abilityHostKind
+import persona.core.domain.engines.canCloseWith
+import persona.core.domain.engines.canRenameWith
 
 /*
  * Where a session comes from and what the phone may do with it (docs/protocol/protocol.md "Codex sources and capabilities", the same rules
@@ -42,14 +46,14 @@ fun Session.canAnswerInteraction(request: Interaction): Boolean =
 val Session.canTerminal: Boolean get() = !hasSource || capabilities?.terminal == true
 /**
  * Close the agent: the node's capabilities.close where it says (a runtime's session closes without a terminal, #6294),
- * else a terminal's, as before.
+ * else a terminal host whose reported or legacy abilities allow closing panes (#17053).
  */
-val Session.canClose: Boolean get() = capabilities?.close ?: canTerminal
+val Session.canClose: Boolean get() = canCloseWith(HostAbilities.fallback(abilityHostKind))
 /**
  * Rename it: the node's capabilities.rename where it says (a runtime's session renames without a terminal, #6294), else a
- * terminal's: its tab and Claude's /rename.
+ * terminal host whose reported or legacy abilities allow renaming its tab and Claude's /rename.
  */
-val Session.canRename: Boolean get() = capabilities?.rename ?: canTerminal
+val Session.canRename: Boolean get() = canRenameWith(HostAbilities.fallback(abilityHostKind))
 /** Join a Codex app-server thread live: offered until it is attached. */
 val Session.canAttach: Boolean get() = hasSource && capabilities?.attach == true && !attached
 /** Read-only Codex session whose node offers explicit takeover or continuation (`capabilities.takeover`). */

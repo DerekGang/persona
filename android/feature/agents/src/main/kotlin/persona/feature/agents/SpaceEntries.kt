@@ -72,9 +72,11 @@ private fun SpaceDestination(route: SpaceRoute, navigator: Navigator, dependenci
             EntryPointAccessors.fromApplication(context, AgentsRenameDependencies::class.java).renamer()
         else null
     }
+    val hostAbilities by dependencies.hostAbilities().collectAsStateWithLifecycle()
     CompositionLocalProvider(
         LocalAgentsOperations provides (wiring.operations ?: LocalAgentsOperations.current),
         LocalAgentCreationService provides (wiring.creation ?: LocalAgentCreationService.current),
+        persona.feature.chat.LocalHostAbilities provides hostAbilities,
     ) {
         val operations = LocalAgentsOperations.current
         val scope = wiring.scope.ifEmpty { operations?.operations?.scope.orEmpty() }
@@ -82,7 +84,8 @@ private fun SpaceDestination(route: SpaceRoute, navigator: Navigator, dependenci
             AgentsViewModel(dependencies.sessions(), dependencies.interactions(), dependencies.connection(), dependencies.sender(),
                 dependencies.preferences(), operations, wiring.mainSender, scope, renamer, hubGroups = dependencies.groups(),
                 listContext = kotlinx.coroutines.Dispatchers.Default, listAdapter = dependencies.listAdapter(),
-                visibleChat = dependencies.visibleChat(), heldChat = dependencies.heldChat(), finishedChat = dependencies.finishedChat())
+                visibleChat = dependencies.visibleChat(), heldChat = dependencies.heldChat(), finishedChat = dependencies.finishedChat(),
+                hostAbilities = dependencies.hostAbilities())
         }
         val creationService = LocalAgentCreationService.current
         val starPrompt = persona.core.designsystem.LocalStarPrompt.current
@@ -117,6 +120,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
     var operationDialog by remember { mutableStateOf<AgentOperationDialog?>(null) }
     var confirmRead by remember { mutableStateOf<MarkAllSeenBatch?>(null) }
     var newAgent by rememberSaveable { mutableStateOf(false) }
+    val hostAbilities = persona.feature.chat.LocalHostAbilities.current
     val creation = creationModel?.state?.collectAsStateWithLifecycle()?.value
     var now by remember { mutableStateOf(Instant.now()) }
     val lifecycle = LocalLifecycleOwner.current
@@ -220,7 +224,11 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
             onMachine = { navigator.navigate(MachineSpacesRoute(it)) },
             // The page's list arrives a moment after it opens: no "No running agents" flash before that.
             loaded = page.sessions.isNotEmpty() || page.machines.isNotEmpty(),
-            onClose = { row -> closeSwipe(row, operations.busy) { operationDialog = AgentOperationDialog.Close(row.session) } },
+            onClose = { row ->
+                closeSwipe(row, operations.busy, hostAbilities) {
+                    operationDialog = AgentOperationDialog.Close(row.session)
+                }
+            },
             sessions = page.sessions,
             onOpenSide = { row, side ->
                 model.opened(row)

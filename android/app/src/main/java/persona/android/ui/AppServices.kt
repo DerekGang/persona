@@ -18,6 +18,7 @@ import persona.core.contracts.api.*
 import persona.core.data.*
 import persona.core.demo.DemoHub
 import persona.core.demo.fromAssets
+import persona.core.domain.engines.HostAbilitiesSnapshot
 import persona.core.hub.*
 import persona.feature.agents.AgentsDependencies
 import persona.feature.agents.AgentsPreferences
@@ -66,6 +67,8 @@ class ShellSession(
     val knowledgeNamespace: String? = null,
     /** Saved prompts use only the selected group's socket and transport. */
     val savedPromptsConnection: OkHttpHubConnection? = null,
+    /** Latest host abilities reported by terminal pane reads, shared with Agent and Chat actions. */
+    val hostAbilities: StateFlow<HostAbilitiesSnapshot> = MutableStateFlow(HostAbilitiesSnapshot.EMPTY),
 ) {
     val agents = object : AgentsDependencies {
         override fun sessions() = this@ShellSession.sessions
@@ -79,6 +82,7 @@ class ShellSession(
         override fun hubUpdates() = this@ShellSession.hubUpdates
         override fun machines() = this@ShellSession.machines
         override fun listAdapter() = this@ShellSession.listAdapter
+        override fun hostAbilities() = this@ShellSession.hostAbilities
     }
 }
 
@@ -182,7 +186,7 @@ class AppServices @Inject constructor(
                     modules = moduleServices, features = socket.serverFeatures, groups = hubGroups, tasks = tasksStore, hubUpdates = hubUpdates,
                     hubAddresses = { listOf(data.credentials.hubAddress) + data.credentials.candidateAddresses + socket.knownAddresses() },
                     computers = computers, listAdapter = app.agentListAdapter, knowledgeNamespace = stack.namespace,
-                    savedPromptsConnection = socket)
+                    savedPromptsConnection = socket, hostAbilities = shell.hostAbilities)
                 try {
                     coroutineScope {
                         launch {

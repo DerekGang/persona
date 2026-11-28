@@ -2,6 +2,7 @@ package persona.feature.agents
 
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.domain.sort.SessionRename
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,6 +112,15 @@ class AgentsSessionRenamerTest {
         repository.onRefresh = { error("Refresh unavailable") }
         assertTrue(renamer.rename(repository.sessions.value.single(), "再改一次", null))
         assertEquals("再改一次", renamer.project(repository.sessions).first().single().title)
+    }
+
+    @Test fun anAdmittedTabRenameSurvivesAHostsReportedAbilityBeyondTheLegacyFallback() = runTest {
+        val api = FakeOperations()
+        val session = original.copy(paneId = "herdr-core:t1")
+        val renamer = AgentsSessionRenamer(wiring(api), FakeSessions(session))
+
+        assertTrue(renamer.renameEdit(session, SessionRename(tabName = "新标签")))
+        assertEquals(Triple(session.key, null, "新标签"), api.calls.single())
     }
 
     private fun wiring(api: FakeOperations) = object : AgentsWiring {

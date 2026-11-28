@@ -23,6 +23,10 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.engines.Engines
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canCloseWith
+import persona.core.domain.engines.canRenameTab
+import persona.core.domain.engines.canRenameWith
 import persona.core.domain.lines.isLiveStatus
 import persona.core.domain.sort.AgentSession
 import persona.core.domain.sort.ChildRollupKind
@@ -30,10 +34,8 @@ import persona.core.domain.sort.SessionRename
 import persona.core.domain.sort.SideRollup
 import persona.core.domain.sort.childRollup
 import persona.core.domain.sort.canAttach
-import persona.core.domain.sort.canClose
 import persona.core.domain.sort.canInterrupt
 import persona.core.domain.sort.isBackgroundOnly
-import persona.core.domain.sort.canRename
 import persona.core.domain.sort.canTerminal
 import persona.core.domain.sort.closeConfirmation
 import persona.core.domain.sort.deleteConfirmation
@@ -51,6 +53,9 @@ import persona.core.domain.sort.TerminalResume
 import persona.core.domain.sort.terminalResume
 import persona.core.domain.sort.usesUnifiedHerdrRename
 import persona.core.domain.sort.worktreeKind
+
+/** Host abilities last reported by terminal pane reads; tests and older shells use explicit legacy fallbacks. */
+val LocalHostAbilities = compositionLocalOf { HostAbilitiesSnapshot.EMPTY }
 
 @Composable
 internal fun ChatHeader(
@@ -109,6 +114,7 @@ internal fun ChatHeader(
     onOpenSubagentsHandled: () -> Unit = {},
     /** Reports when Session Overview is open so child sessions can refresh on demand. */
     onOverviewVisible: (Boolean) -> Unit = {},
+    hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     var menu by menuOpen
@@ -152,7 +158,8 @@ internal fun ChatHeader(
     val canAct = state.available && online && machine?.online != false && !readOnly && session != null
     // Renaming changes the terminal tab and Claude's /rename; a session without a terminal renames where its node says it
     // can (a runtime's title, #6294).
-    val canRename = state.canRename && online && machine?.online != false && !readOnly && session != null && session.canRename
+    val canRename = state.canRename && online && machine?.online != false && !readOnly && session != null &&
+        session.canRenameWith(hostAbilities)
     LaunchedEffect(session?.key, menu) { if (session != null && menu) state.loadMute(session) }
     var modeOverlay by remember { mutableStateOf(false) }
     LaunchedEffect(menu, dialog, sharing, modeOverlay) { onOverlay(menu || dialog != null || sharing != null || modeOverlay) }
@@ -309,9 +316,11 @@ internal fun ChatHeader(
                 state.run(session!!, ChatAction.Interrupt)
             })
         }
-        add(JAction(stringResource(R.string.chat_chrome_rename), PhIcons.NotePencil, enabled = canRename) {
-            title = session!!.title; tabName = session.slotName.orEmpty(); dialog = "rename"
-        })
+        if (session == null || session.canRenameWith(hostAbilities)) {
+            add(JAction(stringResource(R.string.chat_chrome_rename), PhIcons.NotePencil, enabled = canRename) {
+                title = session!!.title; tabName = session.slotName.orEmpty(); dialog = "rename"
+            })
+        }
         add(JAction(stringResource(if (state.muted == true) R.string.chat_chrome_unmute else R.string.chat_chrome_mute), enabled = canAct && state.muted != null) {
             state.run(session!!, ChatAction.Mute(state.muted != true))
         })
@@ -326,7 +335,7 @@ internal fun ChatHeader(
             persona.core.moduleapi.ModuleActionTarget(session?.machineId, session?.sessionId)).asMenuActions { menu = false })
         // Persona's conversations are not agents in a pane; a session without a terminal closes where its node says it can
         // (a runtime's, #6294).
-        if (session?.assistant != true && session?.canClose != false)
+        if (session != null && !session.assistant && session.canCloseWith(hostAbilities))
             add(JAction(stringResource(R.string.chat_chrome_close_agent), destructive = true, enabled = canAct && session?.isLive == true) { dialog = "close" })
         // Only one that is not running (core:contracts Session.canDelete); the same words as the Agents list's.
         if (session?.canDelete == true) add(JAction(stringResource(R.string.chat_chrome_delete_chat), destructive = true, enabled = canAct) { dialog = "delete" })
@@ -345,24 +354,27 @@ internal fun ChatHeader(
     }
     when (dialog) {
         "rename" -> {
-            val unified = session?.usesUnifiedHerdrRename(preferHerdrTabName) == true
+            val canRenameTab = session?.canRenameTab(hostAbilities) == true
+            val unified = canRenameTab && session?.usesUnifiedHerdrRename(preferHerdrTabName) == true
             val engineName = session?.let(Engines::sessionEngineName) ?: Engines.DEFAULT
             JDialog(onDismiss = { dialog = null }, title = stringResource(R.string.chat_chrome_rename),
                 // the engine the tab is in, by name (#17054): herdr, Orca, Herdr App
-                text = chatRenameNote(session, unified = unified)?.let { stringResource(it, engineName) },
+                text = chatRenameNote(session, unified = unified, canRenameTab = canRenameTab)?.let { stringResource(it, engineName) },
                 confirm = stringResource(R.string.chat_chrome_save) to {
                     dialog = null
-                    if (unified) state.renameUnified(session!!, tabName) else state.rename(session!!, title, tabName)
+                    if (unified) state.renameUnified(session!!, tabName, hostAbilities)
+                    else state.rename(session!!, title, tabName, hostAbilities)
                 },
                 confirmEnabled = canRename && session?.let {
-                    if (unified) SessionRename.unifiedChanges(it, tabName).changed else SessionRename.changes(it, title, tabName).changed
+                    if (unified) SessionRename.unifiedChanges(it, tabName).changed
+                    else SessionRename.changes(it, title, tabName, canRenameTab = canRenameTab).changed
                 } == true,
                 content = {
                     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
                         if (unified) {
                             JTextField(tabName, { tabName = it }, singleLine = true, label = stringResource(R.string.chat_chrome_name))
                         } else {
-                            if (!session?.paneId.isNullOrBlank()) JTextField(tabName, { tabName = it }, singleLine = true,
+                            if (canRenameTab) JTextField(tabName, { tabName = it }, singleLine = true,
                                 label = stringResource(when {
                                     session?.isTern == true -> R.string.chat_chrome_tab_name_tern
                                     session?.isRex == true -> R.string.chat_chrome_tab_name_rex
@@ -386,9 +398,15 @@ internal fun ChatHeader(
             JDialog(onDismiss = { dialog = null }, title = confirmation.title.text(), text = confirmation.message.text(),
                 confirm = stringResource(if (closing) R.string.chat_chrome_close_agent else R.string.chat_chrome_delete) to {
                     dialog = null
-                    state.run(target, if (closing) ChatAction.Close else ChatAction.Delete) { done -> if (done && service != null && worktree != null)
-                        WorktreeCleanups.cleanUp(service, rawMachine, worktree, cleanup, feedback, res, target.worktreeKind) }
-                }, destructive = true, confirmEnabled = canAct && WorktreeCleanups.ready(worktree, cleanup),
+                    if (!closing || target.canCloseWith(hostAbilities)) {
+                        state.run(target, if (closing) ChatAction.Close else ChatAction.Delete) { done ->
+                            if (done && service != null && worktree != null)
+                                WorktreeCleanups.cleanUp(service, rawMachine, worktree, cleanup, feedback, res, target.worktreeKind)
+                        }
+                    }
+                }, destructive = true,
+                confirmEnabled = canAct && WorktreeCleanups.ready(worktree, cleanup) &&
+                    (!closing || target.canCloseWith(hostAbilities)),
                 content = worktree?.let { st -> { WorktreeCleanupSection(st, cleanup, { cleanup = it }, machine?.home) } })
         }
         "info" -> session?.let { target ->
@@ -465,8 +483,13 @@ internal fun ChatHeader(
  * list's `renameNote`). None for a session without a terminal (a runtime's, #6294), which has neither.
  */
 @StringRes
-internal fun chatRenameNote(session: Session?, unified: Boolean = false): Int? = when {
+internal fun chatRenameNote(
+    session: Session?,
+    unified: Boolean = false,
+    canRenameTab: Boolean = session == null || session.canRenameTab(),
+): Int? = when {
     session?.canTerminal == false -> null
+    session != null && !canRenameTab -> null
     unified -> R.string.chat_chrome_rename_text_unified
     session?.isTern == true -> R.string.chat_chrome_rename_text_tern
     session?.isRex == true -> R.string.chat_chrome_rename_text_rex

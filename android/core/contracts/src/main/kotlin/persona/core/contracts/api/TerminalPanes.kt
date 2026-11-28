@@ -41,6 +41,28 @@ interface TerminalPanes {
 @Serializable
 data class PanesResponse(val hosts: List<PaneHost> = emptyList())
 
+/**
+ * What the node's menu methods do on one terminal host (`server/internal/proto/panes.go` `PaneAbilities`, #17053).
+ *
+ * A node that reports `abilities` means every omitted field is false. An older node omits `abilities` entirely
+ * (`null` on [PaneHost]), and clients then use the legacy host fallback table in `core:domain`.
+ */
+@Serializable
+data class PaneAbilities(
+    /** Rename a workspace or tab (`spaces/{wid}/rename`, `tabs/rename`). */
+    val rename: Boolean = false,
+    /** Close one pane (`panes/close`). */
+    @SerialName("close_pane") val closePane: Boolean = false,
+    /** Split a pane (`panes/split`). */
+    val split: Boolean = false,
+    /** Close a whole tab (`tabs/close`). */
+    @SerialName("close_tab") val closeTab: Boolean = false,
+    /** Run Git Pull, Push or Fetch in a pane's or workspace's folder (`panes/git`). */
+    val git: Boolean = false,
+    /** Start an agent in a plain shell pane (`panes/agent`). */
+    @SerialName("run_here") val runHere: Boolean = false,
+)
+
 /** One terminal host (herdr, herdr-core, Orca…) of the machine and what it can do with a pane. */
 @Serializable
 data class PaneHost(
@@ -54,6 +76,13 @@ data class PaneHost(
     val workspaces: List<PaneSpace> = emptyList(),
     val tabs: List<PaneTab> = emptyList(),
     val panes: List<PaneItem> = emptyList(),
+    /** The host can make a Git worktree of a workspace's repository (`worktree.create`). */
+    val worktree: Boolean = false,
+    /**
+     * What else the node's menu methods do on this host; null from an older node that predates `abilities`.
+     * A non-null value is authoritative, including explicit false fields and an empty `{}`.
+     */
+    val abilities: PaneAbilities? = null,
 )
 
 @Serializable

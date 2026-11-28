@@ -6,6 +6,11 @@ import persona.core.contracts.*
 import persona.core.contracts.api.*
 import persona.core.contracts.api.ResolveOutcome
 import persona.core.domain.answer.*
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canCloseWith
+import persona.core.domain.engines.canRenameSpace
+import persona.core.domain.engines.canRenameTab
+import persona.core.domain.engines.canRenameWith
 import persona.core.domain.sort.canAnswerInteraction
 import persona.core.domain.sort.*
 import kotlinx.coroutines.CancellationException
@@ -113,6 +118,8 @@ internal class AgentsViewModel(
     private val heldChat: kotlinx.coroutines.flow.StateFlow<SessionKey?> = visibleChat,
     /** Captured by the shell on chat entry as Just finished (#9786), before its seen can take the flag off. */
     private val finishedChat: kotlinx.coroutines.flow.StateFlow<SessionKey?> = kotlinx.coroutines.flow.MutableStateFlow(null),
+    /** The latest abilities reported by terminal pane reads, for Agent rename and close actions. */
+    private val hostAbilities: StateFlow<HostAbilitiesSnapshot> = MutableStateFlow(HostAbilitiesSnapshot.EMPTY),
 ) : ViewModel() {
     val archives = archiveService?.let { api -> AgentArchivesState(api, viewModelScope) { key, archived ->
         if (archived) bindings?.onSessionClosed?.invoke(key)
@@ -732,24 +739,31 @@ internal class AgentsViewModel(
     fun spacePin(session: Session) = change(session.machineId) { it.preference(true, true, "${session.machineId}/${session.spaceName}", onWrite = ::stampState) }
     fun spaceMute(session: Session) = change(session.machineId) { it.preference(false, true, "${session.machineId}/${session.spaceName}", onWrite = ::stampState) }
     fun rename(session: Session, title: String?, tab: String?) {
-        val edit = SessionRename.changes(session, title, tab)
+        val abilities = hostAbilities.value
+        if (!session.canRenameWith(abilities)) return
+        val canRenameTab = session.canRenameTab(abilities)
+        val edit = SessionRename.changes(session, title, tab, canRenameTab = canRenameTab)
         if (!edit.changed) return
         change(session.machineId, R.string.agents_notice_renamed) {
-            if (renamer != null) renamer.rename(session, edit.title, edit.tabName)
-            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName))
+            if (renamer != null) renamer.renameEdit(session, edit)
+            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName), canRenameTab = canRenameTab)
         }
     }
     fun renameUnified(session: Session, name: String) {
+        val abilities = hostAbilities.value
+        if (!session.canRenameWith(abilities) || !session.canRenameTab(abilities)) return
         val edit = SessionRename.unifiedChanges(session, name)
         if (!edit.changed) return
         change(session.machineId, R.string.agents_notice_renamed) {
-            if (renamer != null) renamer.renameUnified(session, name)
-            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName), unified = true)
+            if (renamer != null) renamer.renameEdit(session, edit)
+            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName), unified = true,
+                canRenameTab = true)
         }
     }
     fun renameSpace(session: Session, name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed == session.spaceName) return
+        if (!session.canRenameSpace(hostAbilities.value)) return
         change(session.machineId, R.string.agents_notice_renamed) { it.renameSpace(session, trimmed) }
     }
     /** [onDone]: after it went through (the worktree cleanup, #4532). */
@@ -766,8 +780,11 @@ internal class AgentsViewModel(
     fun deletable(session: Session): Boolean = page.value.sessions.firstOrNull { it.key == session.key }?.canDelete
         ?: page.value.sessions.isEmpty()
     /** Still running and closable from here, in a terminal pane or a runtime's (not closed elsewhere since a confirmation opened). */
-    fun closable(session: Session): Boolean = page.value.sessions.firstOrNull { it.key == session.key }
-        ?.let { it.isLive && it.canClose } ?: page.value.sessions.isEmpty()
+    fun closable(
+        session: Session,
+        abilities: HostAbilitiesSnapshot = hostAbilities.value,
+    ): Boolean = page.value.sessions.firstOrNull { it.key == session.key }
+        ?.let { it.isLive && it.canCloseWith(abilities) } ?: page.value.sessions.isEmpty()
     /** "Branch to new chat": copies the session into a new one, refreshes the list and opens the branched session (#12996). */
     fun fork(session: Session, onOpened: (SessionKey) -> Unit) = sendOperation("fork:${session.key.path}") {
         val ops = operations ?: return@sendOperation

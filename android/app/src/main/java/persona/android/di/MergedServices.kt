@@ -4,6 +4,7 @@ import persona.android.AppText
 import persona.android.R
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.domain.engines.HostAbilitiesSnapshot
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
 import persona.core.hub.HttpTerminalPanes
@@ -316,6 +317,10 @@ internal class MergedShellServices(private val stacks: GroupStacks) {
     fun groupTerminal(machineId: String): TerminalTransport? =
         if (GroupKeys.namespaceOf(machineId) == null) null else stacks.of(machineId)?.mergedTerminal
 
+    private val _hostAbilities = MutableStateFlow(HostAbilitiesSnapshot.EMPTY)
+    /** The latest abilities reported by `GET /machines/{mid}/panes` across every hub group. */
+    val hostAbilities: StateFlow<HostAbilitiesSnapshot> = _hostAbilities.asStateFlow()
+
     /**
      * Terminal's pane lists and new tabs (docs/integrations/terminal.md "Standalone terminal"): each call goes to the machine's group with its plain
      * id. What comes back names no machine (host-local ids, session ids, `pane:` addresses), so it needs no translating.
@@ -332,6 +337,7 @@ internal class MergedShellServices(private val stacks: GroupStacks) {
             HttpTerminalPanes.offersNewSpace(stacks.of(machineId)?.connection?.serverFeatures?.value.orEmpty())
         override suspend fun panes(machineId: String) =
             stacks.use(GroupKeys.namespaceOf(machineId)) { HttpTerminalPanes(it.connection).panes(GroupKeys.raw(machineId)) }
+                .also { response -> _hostAbilities.update { it.remember(machineId, response) } }
         override suspend fun newTab(machineId: String, workspaceId: String, kind: String?, cwd: String?) =
             stacks.use(GroupKeys.namespaceOf(machineId)) { HttpTerminalPanes(it.connection).newTab(GroupKeys.raw(machineId), workspaceId, kind, cwd) }
         override suspend fun close(machineId: String, pane: String) =
