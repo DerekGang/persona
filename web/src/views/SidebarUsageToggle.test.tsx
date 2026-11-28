@@ -79,6 +79,36 @@ describe("sidebar usage card setting", () => {
     expect(document.body.textContent).toContain("账号 a");
   });
 
+  it("uses the sidebar's live-account filter in Settings and keeps unconnected setup", async () => {
+    const now = Date.now();
+    accounts = [
+      { ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 86, resets_at: new Date(now + 3600_000).toISOString() }] },
+      {
+        id: "stale", provider: "codex", name: "四天前的账号",
+        sampled_at: new Date(now - 4 * 86400_000).toISOString(),
+        windows: [{ label: "5h", window_minutes: 300, used_percent: 99, resets_at: new Date(now + 3600_000).toISOString() }],
+      },
+      {
+        id: "reset", provider: "codex", name: "已重置账号",
+        sampled_at: new Date(now).toISOString(),
+        windows: [{ label: "5h", window_minutes: 300, used_percent: 99, resets_at: new Date(now - 60_000).toISOString() }],
+      },
+      { id: "empty", provider: "codex", name: "空账号", sampled_at: new Date(now).toISOString(), windows: [] },
+    ];
+    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /></>));
+    expect(host.textContent).toContain("账号 a");
+    for (const name of ["四天前的账号", "已重置账号", "空账号"]) expect(host.textContent).not.toContain(name);
+
+    const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
+    await act(async () => view.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const popover = document.body.querySelector("[data-usage-popover]")!;
+    expect(popover.textContent).toContain("账号 a");
+    for (const name of ["四天前的账号", "已重置账号", "空账号"]) expect(popover.textContent).not.toContain(name);
+    expect(popover.textContent).toContain("Claude Code");
+    expect(popover.textContent).toContain(t("usage.connect_action"));
+  });
+
   it("keeps a notice-only extension visible even when no quota bar earns the card", async () => {
     accounts = [{ id: "cool", provider: "claude", name: "冷却席位", sampled_at: new Date().toISOString(), windows: [], notice: "冷却中 · 20 分钟后恢复" }];
     await act(async () => root.render(<SidebarUsage />));
