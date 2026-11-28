@@ -109,6 +109,47 @@ describe("sidebar usage card setting", () => {
     expect(popover.textContent).toContain(t("usage.connect_action"));
   });
 
+  it("keeps a historical-only Codex reading visible and actionable", async () => {
+    const now = Date.now();
+    accounts = [{
+      id: "rollout", provider: "codex", name: "Local Codex", reading_source: "rollout", stale: true,
+      local: true, machines: ["MacBook"], sampled_at: new Date(now - 3600_000).toISOString(),
+      windows: [{ label: "7d", window_minutes: 10080, used_percent: 68, resets_at: new Date(now + 86400_000).toISOString() }],
+    }];
+    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /></>));
+    expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+    expect(host.textContent).toContain(t("usage.codex_local_reading"));
+
+    const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
+    await act(async () => view.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const popover = document.body.querySelector("[data-usage-popover]")!;
+    expect(popover.textContent).toContain(t("usage.codex_local_reading"));
+    expect(popover.textContent).toContain("Claude Code");
+    expect(popover.textContent).toContain(t("usage.connect_action"));
+  });
+
+  it("keeps mixed calm live and historical readings in Settings without forcing the sidebar open", async () => {
+    const now = Date.now();
+    accounts = [
+      { ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 24 }] },
+      {
+        id: "rollout", provider: "codex", name: "Local Codex", reading_source: "rollout", stale: true,
+        local: true, machines: ["MacBook"], sampled_at: new Date(now - 3600_000).toISOString(),
+        windows: [{ label: "7d", window_minutes: 10080, used_percent: 68, resets_at: new Date(now + 86400_000).toISOString() }],
+      },
+    ];
+    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /></>));
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+
+    const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
+    await act(async () => view.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const popover = document.body.querySelector("[data-usage-popover]")!;
+    expect(popover.textContent).toContain("账号 a");
+    expect(popover.textContent).toContain(t("usage.codex_local_reading"));
+  });
+
   it("keeps a notice-only extension visible even when no quota bar earns the card", async () => {
     accounts = [{ id: "cool", provider: "claude", name: "冷却席位", sampled_at: new Date().toISOString(), windows: [], notice: "冷却中 · 20 分钟后恢复" }];
     await act(async () => root.render(<SidebarUsage />));

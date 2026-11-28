@@ -501,8 +501,9 @@ export function sidebarUsageNeedsAttention(
     const tightest = tightestRemaining(a);
     return remainingTone(tightest.remaining, tightest.reserve) !== "green";
   })) return true;
-  // A notice/headline-only extension has no window to rank, but UsageBars draws it directly when it has something to say.
-  return live.some((a) => Boolean(a.notice?.trim() || a.headline?.trim() || a.problem));
+  // Notice/headline extensions and a historical-only Codex reading have no ranked item, but UsageBars draws them directly.
+  return live.some((a) => Boolean(a.notice?.trim() || a.headline?.trim() || a.problem)) ||
+    (!items.length && live.some(isHistoricalCodexReading));
 }
 
 /** Choose which live accounts appear in the collapsed sidebar strip (account-level projection of `selectSidebarUsageItems`). */
