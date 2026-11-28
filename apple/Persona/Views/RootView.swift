@@ -346,8 +346,8 @@ struct RootView: View {
         #endif
         TabView(selection: Binding(get: { model.selectedTab }, set: { model.selectHomeTab($0) })) {
             #if os(iOS)
-            AssistantRootTab(part: personaPart)
-            AgentsRootTab(part: agentsPart)
+            AssistantRootTab(part: personaPart, oneRowToolbar: oneRowToolbar)
+            AgentsRootTab(part: agentsPart, oneRowToolbar: oneRowToolbar)
             #else
             AssistantRootTab()
             AgentsRootTab()
@@ -359,7 +359,6 @@ struct RootView: View {
             #endif
         }
         #if os(iOS)
-        .environment(\.ipadOneRowToolbar, oneRowToolbar)
         .environment(\.splitSideBars, barEdge != nil) // the columns' top margin under side bars (#4853)
         .readsVerticalBarEdge($barEdge)
         .modifier(PadRoutes(router: pad))
@@ -532,6 +531,7 @@ private struct PadRoutes: ViewModifier {
     private var settings: some View {
         SettingsView()
             .environment(\.settingsSheet, true)
+            .environment(\.ipadOneRowToolbar, false)
             .id(model.look)
     }
 }
@@ -790,6 +790,7 @@ private struct TabPage<Page: View>: View, Equatable {
     #if os(iOS)
     /// The Persona tab's part of the one sidebar (#4206).
     let part: UnifiedSidebar
+    let oneRowToolbar: Bool
     #endif
 
     var body: some TabContent<AppTab> {
@@ -802,6 +803,7 @@ private struct TabPage<Page: View>: View, Equatable {
                 // The Separate layout in the new look (#4206): the one sidebar's column with Persona's part, Persona's
                 // page beside it (the Agents page's split, as the Sidebar layout's), the system's tab bar kept.
                 ChatsView()
+                    .environment(\.ipadOneRowToolbar, oneRowToolbar)
                     .environment(\.unifiedSidebar, part)
                     .modifier(TabActivityScope(tab: .assistant))
                 #else
@@ -823,6 +825,7 @@ private struct TabPage<Page: View>: View, Equatable {
     #if os(iOS)
     /// The Agents tab's part of the one sidebar (#4206).
     let part: UnifiedSidebar
+    let oneRowToolbar: Bool
     #endif
 
     var body: some TabContent<AppTab> {
@@ -833,6 +836,7 @@ private struct TabPage<Page: View>: View, Equatable {
             TabPage {
                 ChatsView()
                 #if os(iOS)
+                    .environment(\.ipadOneRowToolbar, oneRowToolbar)
                     // The Separate layout in the new look (#4206): the one sidebar's column with the Agents' part.
                     .environment(\.unifiedSidebar, part)
                 #endif
