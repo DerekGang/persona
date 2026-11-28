@@ -271,6 +271,16 @@ struct ChatsView: View {
     /// The top on a phone: its own search field and layout (#2478).
     @State private var header = AgentsHeader()
     private var ownsTop: Bool { widthClass != .regular && unified == nil }
+    /// A regular-width iPad's split: the sidebar head and the detail controls share the iPadOS tab bar's row (#2564).
+    private var oneRowToolbar: Bool {
+        #if os(iOS)
+        IPadOneRowToolbar.uses(isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                               isRegularWidth: split != nil,
+                               isSplitDetail: split != nil)
+        #else
+        false
+        #endif
+    }
     #if os(iOS)
     /// The Separate layout's tab at regular width, the system's tab bar across the top: the split makes the tab bar's
     /// room once (`TabBarRoomOnce`, #8596). iOS only, as `TabBarRoomOnce` and the side bars are (#9310).
@@ -740,7 +750,7 @@ struct ChatsView: View {
         #if os(iOS)
         if let unified {
             UnifiedSidebarColumn(state: unified) { rows in agentsList(rows: rows.map { AnyView($0) }) }
-                .toolbarVisibility(.hidden, for: .navigationBar)
+                .toolbarVisibility(oneRowToolbar ? .visible : .hidden, for: .navigationBar)
         } else if ownsTop, listWaits {
             AgentsListPending { listBuilt = true }
         } else {

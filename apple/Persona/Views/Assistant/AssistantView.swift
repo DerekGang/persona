@@ -108,6 +108,18 @@ struct AssistantView: View {
 
     private var current: SessionKey? { model.assistantCurrent }
 
+    /// A regular-width iPad's split detail: its controls go in the iPadOS tab bar's row, and the page leaves no room for
+    /// a floating bar (`AssistantTopBar.inOneRowToolbar`; #2564).
+    private var oneRowToolbar: Bool {
+        #if os(iOS)
+        IPadOneRowToolbar.uses(isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                               isRegularWidth: split != nil,
+                               isSplitDetail: split != nil)
+        #else
+        false
+        #endif
+    }
+
     /// The sidebar column has the shell's places (Inbox, To-dos, Machines) and Settings (the iPad, `padRouter`).
     private var padPlaces: Bool {
         #if os(iOS)
@@ -318,7 +330,8 @@ struct AssistantView: View {
             } else {
                 AssistantHome(pending: shownStart, error: shownFailure?.reason, cleared: showsClearedMain, launcher: $starterLauncher,
                               launcherModel: $starterModel, mode: $starterMode,
-                              effort: $starterEffort, resend: resend, delete: deleteFailed) { text, images in
+                              effort: $starterEffort, resend: resend, delete: deleteFailed,
+                              oneRowToolbar: oneRowToolbar) { text, images in
                     Task { await start(text, images) }
                 }
                 .onAppear { NewChatCheck.shared.homeAppeared() }
@@ -374,9 +387,11 @@ struct AssistantView: View {
     /// The conversation with its top bar and the lift layer.
     private var conversationPage: some View {
         AnyView(root)
-        // No system bar: the top bar floats over the conversation with a fog under it (it scrolls beneath).
-        .toolbarVisibility(.hidden, for: .navigationBar)
-        .background { RootBarHidden(atRoot: atRoot, roots: embedded ? unified : nil) }
+        // A regular-width iPad uses the system bar so its items share the tab bar's row. Everywhere else the top bar
+        // floats over the conversation with a fog under it (it scrolls beneath).
+        .toolbarVisibility(oneRowToolbar ? .visible : .hidden, for: .navigationBar)
+        .toolbar(removing: oneRowToolbar ? .sidebarToggle : nil)
+        .background { if !oneRowToolbar { RootBarHidden(atRoot: atRoot, roots: embedded ? unified : nil) } }
         .overlay(alignment: .top) {
             AssistantTopBar(key: pending == nil ? current : nil,
                             sidebarIsColumn: widthClass == .regular,
@@ -384,6 +399,7 @@ struct AssistantView: View {
                             sidebarCounts: embedded,
                             drawerTitle: drawerPage,
                             newChatInSidebar: embedded && widthClass == .regular || padPlaces,
+                            inOneRowToolbar: oneRowToolbar,
                             openSidebar: toggleSidebar,
                             // In a health conversation New opens Health's new conversation page, whose list has the
                             // space's past ones (#4329); elsewhere the assistant's.
@@ -879,7 +895,7 @@ struct AssistantView: View {
             SpaceConversationCategories(sessionID: key.sessionID)
                 .id(key)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { categoriesHeight = $0 }
-                .padding(.top, AssistantTopBar.room(railEdge))
+                .padding(.top, oneRowToolbar ? 0 : AssistantTopBar.room(railEdge))
         }
     }
 
@@ -1167,6 +1183,8 @@ struct AssistantHome: View {
     @Binding var effort: String
     var resend: () -> Void = {}
     var delete: () -> Void = {}
+    /// The regular-width iPad's controls are in the system toolbar, so the page does not leave room for a floating one.
+    var oneRowToolbar = false
     var send: (String, [ImagePayload]) -> Void
     @State private var route: ReadinessRoute?
     @State private var starterModels = AssistantStarterModels()
@@ -1216,7 +1234,7 @@ struct AssistantHome: View {
         // The floating top bar (AssistantTopBar) is over the page: leave its room, let the page scroll under it. Before
         // the composer is added: margins reach every scroll view below them, and the chips' row above the field stood
         // the top bar's height tall, over the suggestion cards.
-        .contentMargins(.top, AssistantTopBar.height, for: .scrollContent)
+        .contentMargins(.top, oneRowToolbar ? 0 : AssistantTopBar.height, for: .scrollContent)
         // Room to scroll the last suggestions clear of the fade over the chips (as ShellHome).
         .contentMargins(.bottom, pending == nil ? Self.fade : ChatView.newestGap, for: .scrollContent)
         .themedGroupedPage()

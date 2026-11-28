@@ -64,8 +64,6 @@ final class IPadSidebarTests: XCTestCase {
             XCTAssertGreaterThan(new.frame.minY, machines.frame.maxY)
             XCTAssertEqual(new.frame.midY, settings.frame.midY, accuracy: 4, "\(name): 新对话 and 设置 in one row")
             XCTAssertLessThan(new.frame.minX, settings.frame.minX)
-            // The foot's New Chat is the only one (#4206): none on the conversation's top bar beside it.
-            XCTAssertFalse(element("assistant-new").exists, "\(name): a New Chat on the page beside the sidebar")
             // The tabs (iPad's bar at the top, above the sidebar's rows): Persona and Agents, no Inbox or Settings.
             func tabs(_ label: String) -> [XCUIElement] {
                 app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).allElementsBoundByIndex
@@ -74,6 +72,16 @@ final class IPadSidebarTests: XCTestCase {
             XCTAssertFalse(tabs("Agents").isEmpty, "\(name): no Agents tab:\n\(app.debugDescription)")
             XCTAssertTrue(tabs("收件箱").isEmpty, "\(name): 收件箱 is still a tab")
             XCTAssertTrue(tabs("设置").isEmpty, "\(name): 设置 is still a tab")
+            if #available(iOS 26.0, *) {
+                // One row on iPadOS 26: the head and Persona's controls are system toolbar items beside the tab bar.
+                let agents = tabs("Agents")[0]
+                let sidebarButton = element("assistant-sidebar-button")
+                XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5), "\(name): no sidebar toggle in the top row")
+                XCTAssertEqual(head.frame.midY, agents.frame.midY, accuracy: 16, "\(name): the sidebar head is below the tab bar")
+                XCTAssertEqual(bar.frame.midY, agents.frame.midY, accuracy: 16, "\(name): the Persona menu is below the tab bar")
+                XCTAssertEqual(sidebarButton.frame.midY, agents.frame.midY, accuracy: 16, "\(name): the sidebar toggle is below the tab bar")
+                XCTAssertTrue(element("assistant-new").exists, "\(name): no New Chat in the Persona toolbar")
+            }
             shot("home-\(name)")
 
             // Inbox opens beside the sidebar, which stays.
@@ -95,6 +103,46 @@ final class IPadSidebarTests: XCTestCase {
             close.tap()
             XCTAssertTrue(close.waitForNonExistence(timeout: 5), "\(name): 设置 did not close")
             XCTAssertTrue(main.isHittable)
+            app.terminate()
+        }
+    }
+
+    /// Both iPad tabs put their detail controls in the tab bar's row on iPadOS 26: Persona's sidebar toggle, menu and New
+    /// Chat, then an Agent chat's title and actions. The compact-width rule is in `IPadOneRowToolbarTests`.
+    @MainActor func testToolbarSharesTheTabBarRowOnBothTabs() {
+        guard #available(iOS 26.0, *) else { return }
+        for (name, orientation) in [("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft)] {
+            XCUIDevice.shared.orientation = orientation
+            app.launchPinned()
+            XCTAssertTrue(element("sidebar-main").waitForExistence(timeout: 20), "\(name): no Persona page")
+            let agentsTab = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Agents")).firstMatch
+            XCTAssertTrue(agentsTab.waitForExistence(timeout: 10), "\(name): no Agents tab:\n\(app.debugDescription)")
+            for id in ["assistant-sidebar-button", "persona-avatar", "assistant-new"] {
+                let control = element(id)
+                XCTAssertTrue(control.waitForExistence(timeout: 5), "\(name): Persona has no \(id)")
+                XCTAssertEqual(control.frame.midY, agentsTab.frame.midY, accuracy: 16,
+                               "\(name): \(id) is not in the tab bar's row")
+            }
+            let head = element("assistant-switcher")
+            XCTAssertTrue(head.waitForExistence(timeout: 5), "\(name): no sidebar head")
+            XCTAssertEqual(head.frame.midY, agentsTab.frame.midY, accuracy: 16,
+                           "\(name): the sidebar head is not on the detail bar's line")
+            shot("one-row-persona-\(name)")
+
+            agentsTab.tap()
+            let row = app.buttons.matching(identifier: "agents.row").firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 20), "\(name): no Agent row:\n\(app.debugDescription)")
+            if !row.isHittable { app.swipeUp(velocity: .slow) }
+            row.tap()
+            let title = element("chat.title"), more = element("chat.more")
+            XCTAssertTrue(title.waitForExistence(timeout: 10), "\(name): no Agent title in the toolbar")
+            XCTAssertTrue(more.waitForExistence(timeout: 5), "\(name): no Agent actions in the toolbar")
+            XCTAssertEqual(title.frame.midY, agentsTab.frame.midY, accuracy: 16,
+                           "\(name): the Agent title is below the tab bar")
+            XCTAssertEqual(more.frame.midY, agentsTab.frame.midY, accuracy: 16,
+                           "\(name): the Agent actions are below the tab bar")
+            XCTAssertFalse(element("chat.compactTitle").exists, "\(name): the custom Agents header is still drawn")
+            shot("one-row-agents-\(name)")
             app.terminate()
         }
     }
