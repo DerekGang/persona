@@ -107,7 +107,7 @@ const defaultDeps: ClearDeps = {
   post: (expect) => api(CLEAR_MAIN_PATH, { method: "POST", json: { expect } }),
   refresh: () => refreshAssistant(),
   home: () => navigate({ name: "persona" }),
-  toast: (text, tone) => toast(text, tone),
+  toast: (text, tone, action) => toast(text, tone, action),
   confirm: (title, body, label) => askConfirm(title, body, label),
   risk: currentMainClearRisk,
 };

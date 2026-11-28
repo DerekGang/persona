@@ -3,8 +3,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 const choice = vi.hoisted(() => ({ manager: null as string | null }));
 const navigate = vi.hoisted(() => vi.fn());
+const toast = vi.hoisted(() => vi.fn());
 vi.mock("./manager-choice", async (orig) => ({ ...(await orig<typeof import("./manager-choice")>()), chosenManager: () => choice.manager }));
 vi.mock("./router", async (orig) => ({ ...(await orig<typeof import("./router")>()), navigate }));
+vi.mock("../ui/atoms", () => ({ toast }));
 import { ApiError } from "./api";
 import { clearMainContext, forgetMainCleared, isClearCommand, mainCleared, mainCommands, mainClearNeedsConfirmation, type ClearDeps } from "./main-clear";
 
@@ -28,6 +30,7 @@ afterEach(() => {
   forgetMainCleared();
   choice.manager = null;
   navigate.mockClear();
+  toast.mockClear();
 });
 
 describe("/clear", () => {
@@ -69,6 +72,21 @@ describe("clearMainContext", () => {
     action!.run();
     expect(navigate).toHaveBeenCalled();
     expect(d.confirm).not.toHaveBeenCalled();
+  });
+
+  it("forwards the archive action through the production toast adapter", async () => {
+    const { d } = deps();
+    expect(await clearMainContext("c1", {
+      post: d.post,
+      refresh: d.refresh,
+      home: d.home,
+      confirm: d.confirm,
+      risk: d.risk,
+    })).toBe(true);
+    expect(toast).toHaveBeenCalledWith(expect.any(String), "ok", expect.objectContaining({
+      durationMs: 8000,
+      label: expect.any(String),
+    }));
   });
 
   it("asks first when the main chat is still running or has unsent attachments", async () => {
