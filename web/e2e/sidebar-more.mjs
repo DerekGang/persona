@@ -89,7 +89,9 @@ try {
   check("the page can return to the normal list", await kbSwitch.getAttribute("aria-checked") === "false");
   await kbSwitch.click();
   await p.waitForFunction(() => JSON.parse(localStorage.getItem("sidebar.pages") ?? "{}").hidden?.length === 0);
-  check("More stays while extension pages still wait under it", await more(p).count() === 1);
+  check("the page returns to the normal list", await p.locator('[data-sidebar-rows] a[href="/kb"]').count() === 1);
+  check("extension pages remain in the normal list", await p.locator('[data-sidebar-rows] a[href^="/extension/"]').count() > 0);
+  check("More hides when it holds no page", await more(p).count() === 0);
   await laptop.context.close();
 
   for (const theme of ["light", "dark"]) {
