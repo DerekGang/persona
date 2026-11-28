@@ -85,11 +85,11 @@ try {
   check("Settings has no hide-More control", await group.locator("[data-sidebar-more]").count() === 0);
   check("Settings has no Show More copy", !(await group.textContent()).includes("显示「更多」"));
 
-  await navigation(p, "PUT", { pages: { order: [], shown: [], hidden: [] } });
-  await p.reload();
-  await p.locator('[data-sidebar-rows]').waitFor();
+  const kbSwitch = group.locator('button[role="switch"][aria-label="在侧边栏显示「知识库」"]');
+  check("the page can return to the normal list", await kbSwitch.getAttribute("aria-checked") === "false");
+  await kbSwitch.click();
   await p.waitForFunction(() => JSON.parse(localStorage.getItem("sidebar.pages") ?? "{}").hidden?.length === 0);
-  check("More hides automatically when it is empty", await more(p).count() === 0);
+  check("More stays while extension pages still wait under it", await more(p).count() === 1);
   await laptop.context.close();
 
   for (const theme of ["light", "dark"]) {
