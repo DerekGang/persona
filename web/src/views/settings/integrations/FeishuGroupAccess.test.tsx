@@ -104,7 +104,7 @@ describe("FeishuGroupAccess", () => {
     expect(document.body.textContent).not.toContain(t("settings-feishubot.group_access_title"));
   });
 
-  it("hides the lists the mode does not use", async () => {
+  it("hides the lists the mode does not use and folds blocked people/groups by default", async () => {
     api.get.mockResolvedValue(access({
       policy: policy({ mode: "owner_only", allowed_users: [], allowed_chats: [], guest_tools: [] }),
       recent_requests: [],
@@ -119,7 +119,17 @@ describe("FeishuGroupAccess", () => {
     expect(headings).not.toContain(t("settings-feishubot.group_access_groups"));
     expect(headings).not.toContain(t("settings-feishubot.group_access_people"));
     expect(headings).not.toContain(t("settings-feishubot.group_access_tools"));
-    expect(headings).toContain(t("settings-feishubot.group_access_blocked"));
+    expect(headings).not.toContain(t("settings-feishubot.group_access_blocked"));
+    expect(select(t("settings-feishubot.group_access_per_hour"))).toBeNull();
+    const blockedToggle = document.body.querySelector<HTMLButtonElement>('[data-disclosure-row="group-access-blocked"] > button')!;
+    expect(blockedToggle).not.toBeNull();
+    expect(blockedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(blockedToggle.textContent).toContain(t("settings-feishubot.group_access_blocked"));
+    expect(blockedToggle.textContent).toContain(t("settings-integrations.feishu_blocked_summary", { count: 0 }));
+    click(blockedToggle);
+    expect(blockedToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.textContent).toContain(t("settings-feishubot.group_access_blocked_people"));
+    expect(document.body.textContent).toContain(t("settings-feishubot.group_access_blocked_groups"));
   });
 
   it("auto-expands existing group sharing and keeps its values editable", async () => {
