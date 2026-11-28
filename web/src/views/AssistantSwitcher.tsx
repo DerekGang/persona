@@ -273,7 +273,7 @@ const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, bad
               aria-haspopup="menu"
               aria-expanded={Boolean(hubMenu.anchor)}
               aria-label={t("hubs.group_title")}
-              className="touch-hit inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-[11px] font-medium text-ink-3 hover:bg-hover hover:text-ink"
+              className="touch-hit inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-submeta font-medium text-ink-3 hover:bg-hover hover:text-ink"
             >
               <Icon name="hub" size={12} />
               <span className="max-w-32 truncate">{currentHub ? hubTitle(currentHub) : hostOf(here())}</span>
