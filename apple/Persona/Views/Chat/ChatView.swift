@@ -209,6 +209,8 @@ struct ChatView: View {
     /// Safari-style chrome (title row, agent strip, tabs): it follows the finger as the list scrolls and settles
     /// open or folded when the finger lifts. Its own object so the per-frame updates only redraw the header.
     @State private var chrome = ChatChrome()
+    /// The contextual rows under a regular-width iPad's system toolbar title/actions (goal, workflows, space tabs, …).
+    @State private var oneRowContextHeight: CGFloat = 0
     /// The page's height, read by the pending cards only (#926).
     @State private var footerRoom = FooterRoom()
     /// Where each pending card's message is in the chat, for its View in Chat (#9392).
@@ -487,7 +489,11 @@ struct ChatView: View {
         // two longer at its end, where each slot holds all before it.
         .stackSegment()
         .overlay(alignment: .top) {
-            if style == .dev, !oneRowToolbar { if sideBars { sideHeader } else { devChrome } }
+            if style == .dev {
+                if oneRowToolbar { oneRowContext }
+                else if sideBars { sideHeader }
+                else { devChrome }
+            }
         }
         #if os(iOS)
         // The page's top under side bars in a split is the chat's own, not its navigation bar's (`pinsSideTop`).
@@ -1949,7 +1955,7 @@ struct ChatView: View {
                 if n == 1 { hideChrome() } // once the header has measured itself
                 guard let bottom = scratch.landingMaxY, scratch.listFrame.height > 0 else { continue }
                 let want = scratch.listFrame.minY + (style == .dev
-                    ? (oneRowToolbar ? 0 : sideBars ? sideHeaderHeight : chrome.settledHeight)
+                    ? (oneRowToolbar ? oneRowContextHeight : sideBars ? sideHeaderHeight : chrome.settledHeight)
                     : (oneRowChrome ? topExtra : AssistantTopBar.room(railEdge) + topExtra)) + Self.inputTail
                 let off = want - bottom // > 0: too high; the flipped list scrolls toward older to lower it
                 if abs(off) < 1 { break }
@@ -2279,7 +2285,7 @@ struct ChatView: View {
     private var headerRoom: CGFloat {
         if backgroundActivity { return 0 }
         return style == .dev
-            ? (oneRowToolbar ? 0 : sideBars ? sideHeaderHeight : chrome.height)
+            ? (oneRowToolbar ? oneRowContextHeight : sideBars ? sideHeaderHeight : chrome.height)
             : (oneRowChrome ? topExtra : AssistantTopBar.room(railEdge) + topExtra)
     }
 
@@ -4276,6 +4282,51 @@ struct ChatView: View {
         return AnyView(header).modifier(SideSessionsPresentation(parent: key, on: host == nil, ui: sideUI))
     }
 
+    /// The rows that belong to this Agent's work, not to page chrome: they stay under the system toolbar in the tab
+    /// bar's row, so goals, workflows, space tabs and pending state do not disappear with the old title row (#2564).
+    private var oneRowContext: some View {
+        VStack(spacing: 0) {
+            let hasActivity = session?.loop != nil || !(session?.background ?? []).isEmpty
+            let tabs = session?.spaceKey != nil
+            let mode = headerModeSession
+            let sides = self.sides
+            if tabs || hasActivity || mode != nil || !sides.isEmpty {
+                contextRow(tabs: tabs, activity: hasActivity, mode: mode, sides: sides)
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.bottom, Theme.Space.s)
+            }
+            if let goal = session?.goal {
+                GoalBar(goal: goal)
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.bottom, Theme.Space.s)
+            }
+            if hasWorkflows {
+                workflowBar
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.bottom, Theme.Space.s)
+            }
+            if shownCloseout != nil {
+                closeoutCard
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.bottom, Theme.Space.s)
+            }
+            if let ports = session?.ports, !ports.isEmpty {
+                SessionPortChips(machine: key.machineRef, ports: ports)
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.bottom, Theme.Space.s)
+            }
+            if pane == .chat {
+                statusLine
+                    .padding(.horizontal, Theme.Space.page)
+                    .padding(.bottom, Theme.Space.sm)
+            }
+        }
+        .padding(.top, Theme.Space.xxs)
+        .frame(maxWidth: .infinity)
+        .background(Theme.pageBackground)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { oneRowContextHeight = $0 }
+    }
+
     /// Back: out of files / Git to the chat first, then off the page.
     /// The widest the conversation gets: lines longer than this are hard to read.
     static let readableWidth: CGFloat = 760
@@ -4358,7 +4409,7 @@ struct ChatView: View {
                 Text(compactTitle).font(Theme.Font.bodyStrong).lineLimit(1).truncationMode(.tail)
             }
             .foregroundStyle(.primary)
-            .scaledFrame(maxWidth: Theme.Size.box240)
+            .scaledFrame(maxWidth: Theme.Size.box200)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(link != .online
