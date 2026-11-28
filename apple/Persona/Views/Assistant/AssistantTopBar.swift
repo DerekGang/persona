@@ -148,7 +148,7 @@ struct AssistantTopBar: View {
                     if !(sidebarCounts && sidebarIsColumn && sidebarShown) {
                         sidebarToolbarButton
                     }
-                    personaToolbarMenu
+                    if faceInColumn { personaToolbarMenu } else { face }
                 }
                 if !newChatInSidebar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -184,9 +184,6 @@ struct AssistantTopBar: View {
             menuItems(link)
         } label: {
             HStack(spacing: Theme.Space.xs) {
-                if !faceInColumn {
-                    PersonaDot(size: Theme.Size.icon, state: model.personaState(key, machineID: machineID))
-                }
                 if let hint {
                     ThemedIcon(Theme.Icon.successFilled).foregroundStyle(Theme.positive)
                     Text(hint).lineLimit(1)

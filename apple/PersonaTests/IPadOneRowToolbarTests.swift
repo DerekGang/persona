@@ -23,14 +23,20 @@ struct IPadOneRowToolbarTests {
 
     private static let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 
-    /// The capability comes from the root that really owns the system tab bar. The merged Sidebar and shell must not
-    /// publish it, even when they run at regular iPad width.
-    @Test func onlyTheTabRootPublishesTheCapability() throws {
+    /// The capability is scoped to the two pages of the root that really owns the system tab bar. The merged Sidebar
+    /// and shell must not publish it, even when they run at regular iPad width.
+    @Test func onlyPersonaAndAgentsReceiveTheCapability() throws {
         let root = try String(contentsOf: Self.apple.appending(path: "Persona/Views/RootView.swift"), encoding: .utf8)
         let tabs = Self.body(of: "private struct RootTabs", in: root)
         let sidebar = Self.body(of: "private struct SidebarRoot", in: root)
+        let persona = Self.body(of: "private struct AssistantRootTab", in: root)
+        let agents = Self.body(of: "private struct AgentsRootTab", in: root)
         #expect(tabs.contains("isRegularWidth: widthClass == .regular"))
-        #expect(tabs.contains(".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
+        #expect(tabs.contains("AssistantRootTab(part: personaPart, oneRowToolbar: oneRowToolbar)"))
+        #expect(tabs.contains("AgentsRootTab(part: agentsPart, oneRowToolbar: oneRowToolbar)"))
+        #expect(!tabs.contains(".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
+        #expect(persona.contains(".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
+        #expect(agents.contains(".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
         #expect(!sidebar.contains("ipadOneRowToolbar"))
         for path in ["Persona/Views/Assistant/AssistantView.swift", "Persona/Views/Chat/ChatView.swift",
                      "Persona/Views/Chats/ChatsView.swift", "Persona/Views/Shell/UnifiedSidebar.swift"] {
@@ -38,6 +44,16 @@ struct IPadOneRowToolbarTests {
             #expect(caller.contains("@Environment(\\.ipadOneRowToolbar)"), "\(path) does not read the root capability")
             #expect(!caller.contains("isRegularWidth: split != nil"), "\(path) infers regular width from the drawer's SplitDetail")
         }
+    }
+
+    /// Settings is a sheet presented from the tab page, so it would otherwise inherit the tab's capability and carry it
+    /// into Settings → Machines → an Agent chat.
+    @Test func settingsSheetOverridesTheCapability() throws {
+        let root = try String(contentsOf: Self.apple.appending(path: "Persona/Views/RootView.swift"), encoding: .utf8)
+        let routes = Self.body(of: "private struct PadRoutes", in: root)
+        let settings = Self.body(of: "private var settings: some View", in: routes)
+        #expect(settings.contains("SettingsView()"))
+        #expect(settings.contains(".environment(\\.ipadOneRowToolbar, false)"))
     }
 
     /// The replacement Agent header keeps both presenters from `devChrome`/`sideHeader`, and its More action is the
@@ -64,9 +80,12 @@ struct IPadOneRowToolbarTests {
                                 encoding: .utf8)
         let bar = Self.body(of: "private var oneRowToolbar: some View", in: source)
         let menu = Self.body(of: "private var personaToolbarMenu: some View", in: source)
+        let fullFace = Self.body(of: "private var menu: some View", in: source)
         #expect(bar.contains("if !(sidebarCounts && sidebarIsColumn && sidebarShown)"))
         #expect(bar.contains("if !newChatInSidebar"))
-        #expect(menu.contains("if !faceInColumn"))
+        #expect(bar.contains("if faceInColumn { personaToolbarMenu } else { face }"))
+        #expect(!menu.contains("PersonaDot("))
+        #expect(fullFace.contains("TopBarDot("))
     }
 
     private static func body(of declaration: String, in source: String) -> String {

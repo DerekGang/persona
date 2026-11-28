@@ -175,19 +175,17 @@ final class IPadSidebarTests: XCTestCase {
         }
         fold.tap()
         XCTAssertTrue(waitFor { !self.element("sidebar-main").isHittable }, "the column did not fold")
+        XCTAssertTrue(waitFor { bar.frame.height >= 56 }, "no full face with the column folded: \(bar.frame)")
         if #available(iOS 26.0, *) {
             XCTAssertTrue(back.waitForExistence(timeout: 5), "nothing brings the column back:\n\(app.debugDescription)")
-        } else {
-            XCTAssertTrue(waitFor { bar.frame.height >= 56 }, "no face with the column folded: \(bar.frame)")
         }
         shot("folded-landscape")
         if !back.exists { XCTFail("nothing brings the column back:\n\(app.debugDescription)") }
         back.tap()
         XCTAssertTrue(waitFor { self.element("sidebar-main").isHittable }, "the column did not come back")
+        XCTAssertTrue(waitFor { bar.frame.height < 56 }, "the full face stayed with the column out: \(bar.frame)")
         if #available(iOS 26.0, *) {
             XCTAssertTrue(waitFor { !back.exists }, "the sidebar button stayed with the column out")
-        } else {
-            XCTAssertTrue(waitFor { bar.frame.height < 56 }, "the face stayed with the column out: \(bar.frame)")
         }
     }
 
