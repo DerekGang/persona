@@ -319,7 +319,8 @@ describe("a Persona conversation's own approval card (#4883)", () => {
 describe("cards the chat's own turn waits on", () => {
   it("keeps unavailable-Skip copy and screen cards free of implementation jargon", () => {
     for (const key of ["chat-interactions.decision_skip_terminal", "chat-interactions.decision_skip_terminal_chat",
-      "chat-interactions.decision_skip_permission", "chat-interactions.decision_skip_plan", "chat-interactions.screen_kicker"]) {
+      "chat-interactions.decision_skip_permission", "chat-interactions.decision_skip_plan", "chat-interactions.screen_kicker",
+      "chat-interactions.unsupported_form"]) {
       expect(t(key)).not.toMatch(/terminal|终端|ターミナル/i);
     }
   });

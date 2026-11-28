@@ -127,9 +127,31 @@ describe("FeishuGroupAccess", () => {
     await render();
     expect(share().getAttribute("aria-expanded")).toBe("true");
     expect(select(t("settings-feishubot.group_access_mode")).value).toBe("allowlist");
-    expect(input(t("settings-feishubot.group_access_person_id"))).toBeNull();
     expect(document.body.textContent).toContain("Teammate A");
     expect(document.body.textContent).toContain("Project");
+    expect(button(t("settings-feishubot.group_access_add_group"))).toBeTruthy();
+    expect(switchNamed(t("settings-feishubot.group_access_tool_label", { connector: "Wiki", tool: "wiki_search" }))).toBeTruthy();
+  });
+
+  it("does not auto-open owner-only hidden lists, and reveals their saved values on a group mode", async () => {
+    api.get.mockResolvedValue(access({ policy: policy({ mode: "owner_only" }), recent_requests: [] }));
+    api.put.mockImplementation(async (revision: number, p: GroupAccessPolicy) => access({ revision: revision + 1, policy: p, recent_requests: [] }));
+    await render();
+    expect(share().getAttribute("aria-expanded")).toBe("false");
+
+    click(share());
+    expect(select(t("settings-feishubot.group_access_mode")).value).toBe("owner_only");
+    expect(document.body.textContent).not.toContain("Teammate A");
+    expect(document.body.textContent).not.toContain("Project");
+    expect(document.body.textContent).not.toContain("Wiki · wiki_search");
+
+    choose(select(t("settings-feishubot.group_access_mode")), "allowlist");
+    await flush();
+    expect(api.put).toHaveBeenCalledWith(3, policy({ mode: "allowlist" }));
+    expect(share().getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.textContent).toContain("Teammate A");
+    expect(document.body.textContent).toContain("Project");
+    expect(switchNamed(t("settings-feishubot.group_access_tool_label", { connector: "Wiki", tool: "wiki_search" }))).toBeTruthy();
   });
 
   it("changes the mode by putting the whole policy at the revision on screen", async () => {

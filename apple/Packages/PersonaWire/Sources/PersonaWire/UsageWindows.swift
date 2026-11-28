@@ -233,12 +233,19 @@ public nonisolated enum UsageWindows {
         (w.protectPercent ?? 100) - w.usedPercent
     }
 
-    /// Whether the sidebar should surface this account: one of its plan windows (or only a model's when there is no
-    /// plan window) has less than the existing calm band left. This is not a second threshold: it is the same
-    /// `remainingOKHeadroom` rule the web bars color by.
-    public static func needsAttention(_ a: UsageAccount) -> Bool {
+    /// The least headroom among an account's relevant windows. As with `fullest`, a per-model allowance does not count
+    /// while the plan's own windows exist.
+    public static func headroom(_ a: UsageAccount) -> Double {
         let plan = a.windows.filter { $0.model == nil }
-        return (plan.isEmpty ? a.windows : plan).contains { headroom($0) < remainingOKHeadroom }
+        return (plan.isEmpty ? a.windows : plan).map { headroom($0) }.min() ?? 0
+    }
+
+    /// Whether the sidebar should surface this account: one of its plan windows (or only a model's when there is no
+    /// plan window) has less than the existing calm band left, or its source is degraded. Problem precedence matches the
+    /// web: an unreadable or unreachable source is worth surfacing even while the last saved numbers look calm.
+    public static func needsAttention(_ a: UsageAccount) -> Bool {
+        if let problem = a.problem?.trimmingCharacters(in: .whitespacesAndNewlines), !problem.isEmpty { return true }
+        return headroom(a) < remainingOKHeadroom
     }
 
     /// Where an account was seen, for people: the computers that read it by name (an older hub only says "a computer"),
@@ -267,13 +274,14 @@ public nonisolated enum UsageWindows {
         }
     }
 
-    /// The accounts the bars are drawn for: the `n` with the fullest window, stale ones last. Stable for equal ones.
+    /// The accounts the bars are drawn for: the `n` with the least protection-relative headroom, stale ones last. Stable
+    /// for equal ones.
     public static func top(_ accounts: [UsageAccount], n: Int = 2) -> [UsageAccount] {
         accounts.enumerated()
             .sorted { l, r in
                 if l.element.stale != r.element.stale { return !l.element.stale }
-                let (fl, fr) = (fullest(l.element), fullest(r.element))
-                return fl != fr ? fl > fr : l.offset < r.offset
+                let (hl, hr) = (headroom(l.element), headroom(r.element))
+                return hl != hr ? hl < hr : l.offset < r.offset
             }
             .prefix(n)
             .map(\.element)

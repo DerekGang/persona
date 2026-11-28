@@ -148,10 +148,11 @@ export function modeLabel(mode: GroupAccessMode): string {
   }
 }
 
-/** Anything that must stay visible and editable: another mode, an allowlist or tool, a blocked entry, or a request. */
+/** Whether sharing should open by itself: a group-sharing mode, or a block/request that stays visible in every mode.
+ *  Allowlists and tools saved under owner-only stay stored but do not open hidden controls; switching to a sharing mode
+ *  reveals them. */
 export function sharingConfigured(p: GroupAccessPolicy, recent: readonly GroupRequest[] = []): boolean {
-  return p.mode !== "owner_only" || p.allowed_users.length > 0 || p.allowed_chats.length > 0 ||
-    p.blocked_users.length > 0 || p.blocked_chats.length > 0 || p.guest_tools.length > 0 || recent.length > 0;
+  return p.mode !== "owner_only" || p.blocked_users.length > 0 || p.blocked_chats.length > 0 || recent.length > 0;
 }
 
 /** Allowing a recent request: the person goes on the allowed people, and their group on the allowed groups (both

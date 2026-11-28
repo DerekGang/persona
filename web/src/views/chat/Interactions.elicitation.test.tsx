@@ -177,11 +177,12 @@ describe("MCP 表单卡片", () => {
     expect(input("令牌").value).toBe("");
   });
 
-  it("子集之外的表单没有提交，叫你到终端处理", () => {
+  it("子集之外的表单没有提交，交回电脑继续处理", () => {
     render(formIx({ type: "object", properties: { x: { type: "object" } } }));
     expect(button("提交")).toBeUndefined();
     expect(button("拒绝")).toBeTruthy();
-    expect(host.textContent).toContain("终端");
+    expect(host.textContent).toContain(t("chat-interactions.unsupported_form"));
+    expect(host.textContent).not.toMatch(/terminal|终端|ターミナル/i);
   });
 });
 

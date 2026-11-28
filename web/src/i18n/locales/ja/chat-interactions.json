@@ -101,7 +101,7 @@
   "no": "いいえ",
   "clear_field": "クリア",
   "secret_note": "この項目は保存されません。離れると再入力が必要です",
-  "unsupported_form": "このMCPリクエストはまだWebで入力できません。ターミナルで確認して対応してください。",
+  "unsupported_form": "このリクエストはここでは完了できません。コンピューターに任せて続けてください。",
   "url_server": "MCPサーバー：{server}",
   "url_server_unknown": "不明",
   "url_host": "接続先ホスト：{host}",

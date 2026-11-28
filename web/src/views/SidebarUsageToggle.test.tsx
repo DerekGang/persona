@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../i18n";
+import { initI18n, t } from "../i18n";
 import { SIDEBAR_USAGE_KEY, sidebarUsageShown } from "../lib/sidebar-usage";
 import type { UsageAccount } from "../lib/usage-windows";
 import { SidebarUsage } from "./UsageBars";
@@ -13,24 +13,32 @@ import { UsageSettingsRow } from "./settings/UsageSettingsRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-let accounts: UsageAccount[] = [
-  {
-    id: "a",
-    provider: "codex",
-    name: "账号 a",
-    sampled_at: new Date().toISOString(),
-    windows: [{ label: "5h", window_minutes: 300, used_percent: 86, resets_at: new Date(Date.now() + 3600_000).toISOString() }],
-  },
-];
+const baseAccount: UsageAccount = {
+  id: "a",
+  provider: "codex",
+  name: "账号 a",
+  sampled_at: new Date().toISOString(),
+  windows: [{ label: "5h", window_minutes: 300, used_percent: 86, resets_at: new Date(Date.now() + 3600_000).toISOString() }],
+};
+let accounts: UsageAccount[] = [baseAccount];
 
 vi.mock("../lib/usage-windows", async (orig) => ({ ...(await orig<typeof import("../lib/usage-windows")>()), useUsageWindows: () => accounts }));
+vi.mock("./UsageUnconnected", async () => {
+  const { useEffect } = await import("react");
+  return {
+    UsageUnconnected: ({ onChange }: { onChange: (next: readonly { id: string; title: string; agent: string }[]) => void }) => {
+      useEffect(() => onChange([{ id: "claude", title: "Claude Code", agent: "claude" }]), [onChange]);
+      return null;
+    },
+  };
+});
 
 let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
-  accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 86 }] }];
+  accounts = [{ ...baseAccount, windows: baseAccount.windows.map((window) => ({ ...window, used_percent: 86 })) }];
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -69,6 +77,17 @@ describe("sidebar usage card setting", () => {
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(document.body.querySelector("[data-usage-popover]")).not.toBeNull();
     expect(document.body.textContent).toContain("账号 a");
+  });
+
+  it("keeps provider setup reachable from Settings with no quota accounts", async () => {
+    accounts = [];
+    await act(async () => root.render(<UsageSettingsRow />));
+    const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
+    await act(async () => view.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(document.body.querySelector("[data-usage-popover]")).not.toBeNull();
+    expect(document.body.textContent).toContain("Claude Code");
+    expect(document.body.textContent).toContain(t("usage.connect_action"));
   });
 
   it("is gone once the setting is off, and back when it is turned on", async () => {

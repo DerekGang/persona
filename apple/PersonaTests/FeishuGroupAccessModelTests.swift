@@ -45,6 +45,19 @@ import Testing
         #expect(m.loadError == nil && m.error == nil)
     }
 
+    @Test func sharingDisclosureSpeaksItsModeAndState() {
+        let names = FeishuGroupAccessMode.allCases.map(FeishuGroupAccessText.modeName)
+        #expect(Set(names).count == 3)
+        for mode in FeishuGroupAccessMode.allCases {
+            let expanded = FeishuGroupAccessText.shareAccessibilityValue(mode, expanded: true)
+            let collapsed = FeishuGroupAccessText.shareAccessibilityValue(mode, expanded: false)
+            #expect(expanded.contains(FeishuGroupAccessText.modeName(mode)))
+            #expect(expanded.contains(String(localized: "Expanded")))
+            #expect(collapsed.contains(FeishuGroupAccessText.modeName(mode)))
+            #expect(collapsed.contains(String(localized: "Collapsed")))
+        }
+    }
+
     /// A missing list or bounds is empty or the default, and an unknown mode is owner only.
     @Test func aSparseAnswerStillDecodes() throws {
         let json = """

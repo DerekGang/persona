@@ -3,14 +3,14 @@
 // countdown, protection reserve, unified reset timeline, and adaptive multi-column layout. Below that band it stays hidden;
 // Settings keeps every account reachable.
 import { useSidebarUsageShown } from "../lib/sidebar-usage";
-import { type ComponentType, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t as tr } from "../i18n";
 import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx } from "../ui/atoms";
 import { lazyDialog } from "./LazyOverlay";
+import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
 const UsagePopover = lazyDialog<{ open: boolean; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
-let LoadedUnconnected: ComponentType<{ accounts: UsageAccount[]; onChange: (next: readonly UnconnectedProvider[]) => void }> | undefined;
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
 const shown = (p: number) => `${Math.round(p)}%`;
@@ -142,20 +142,10 @@ function SidebarUsageShown() {
 }
 
 function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
-  const [, setLoaded] = useState(() => Boolean(LoadedUnconnected));
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
-  useEffect(() => {
-    if (LoadedUnconnected) return;
-    let active = true;
-    void import("./UsageUnconnected").then((m) => {
-      LoadedUnconnected = m.UsageUnconnected;
-      if (active) setLoaded(true);
-    });
-    return () => { active = false; };
-  }, []);
   return (
     <>
-      {LoadedUnconnected && <LoadedUnconnected accounts={accounts} onChange={setUnconnected} />}
+      <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
       <UsageBars accounts={accounts} unconnected={unconnected} />
     </>
   );

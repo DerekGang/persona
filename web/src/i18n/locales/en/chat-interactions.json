@@ -107,7 +107,7 @@
   "no": "No",
   "clear_field": "Clear",
   "secret_note": "This isn't saved; you'll need to fill it in again after leaving",
-  "unsupported_form": "This MCP request can't be filled in on the web yet. Check and handle it in the terminal.",
+  "unsupported_form": "This request can't be completed here. Use Leave to computer to finish it there.",
   "url_server": "MCP server: {server}",
   "url_server_unknown": "Not provided",
   "url_host": "Opens: {host}",

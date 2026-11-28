@@ -195,6 +195,20 @@ enum FeishuGroupAccessText {
         }
     }
 
+    /// The mode's short, actual name, as the sharing disclosure's subtitle and VoiceOver value say it.
+    static func modeName(_ mode: FeishuGroupAccessMode) -> String {
+        switch mode {
+        case .ownerOnly: String(localized: "Only Me")
+        case .allowlist: String(localized: "People I Allow")
+        case .everyoneInAllowedChats: String(localized: "Everyone in Allowed Groups")
+        }
+    }
+
+    /// What the sharing disclosure's value adds after its label: the mode in force and whether it is open.
+    static func shareAccessibilityValue(_ mode: FeishuGroupAccessMode, expanded: Bool) -> String {
+        "\(modeName(mode)), \(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))"
+    }
+
     /// "Wiki · wiki_search".
     static func toolLabel(_ tool: FeishuGuestToolOption) -> String { "\(tool.connector) · \(tool.name)" }
 

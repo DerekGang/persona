@@ -110,6 +110,8 @@ describe("policy edits", () => {
   it("expands only when sharing or a saved exception exists", () => {
     const clean = policy({ mode: "owner_only", allowed_users: [], allowed_chats: [], guest_tools: [] });
     expect(sharingConfigured(clean)).toBe(false);
+    expect(sharingConfigured(policy({ mode: "owner_only" }))).toBe(false);
+    expect(sharingConfigured(policy())).toBe(true);
     expect(sharingConfigured({ ...clean, mode: "allowlist" })).toBe(true);
     expect(sharingConfigured({ ...clean, blocked_users: [{ open_id: "ou_b" }] })).toBe(true);
     expect(sharingConfigured(clean, [request()])).toBe(true);

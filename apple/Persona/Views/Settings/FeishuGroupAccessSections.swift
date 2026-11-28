@@ -53,7 +53,7 @@ struct FeishuGroupAccessSections: View {
                         Text("Share with others")
                             .font(Theme.Font.bodyStrong)
                             .foregroundStyle(Color.primary)
-                        Text(Self.modeName(access.policy.mode))
+                        Text(FeishuGroupAccessText.modeName(access.policy.mode))
                             .font(Theme.Font.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -67,7 +67,7 @@ struct FeishuGroupAccessSections: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Share with others")
-            .accessibilityValue(sharingOpen ? String(localized: "Expanded") : String(localized: "Collapsed"))
+            .accessibilityValue(Text(FeishuGroupAccessText.shareAccessibilityValue(access.policy.mode, expanded: sharingOpen)))
             .accessibilityIdentifier("group-access-share")
         } header: {
             Text("Group Access")
@@ -79,7 +79,7 @@ struct FeishuGroupAccessSections: View {
     private func modeSection(_ access: FeishuGroupAccess) -> some View {
         Section {
             Picker(selection: Binding(get: { access.policy.mode }, set: { mode in Task { await model.setMode(mode) } })) {
-                ForEach(FeishuGroupAccessMode.allCases, id: \.self) { Text(Self.modeName($0)).tag($0) }
+                ForEach(FeishuGroupAccessMode.allCases, id: \.self) { Text(FeishuGroupAccessText.modeName($0)).tag($0) }
             } label: {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     Text("Who Can Ask the Bot in Groups")
@@ -234,14 +234,6 @@ struct FeishuGroupAccessSections: View {
             }
             .disabled(model.saving)
             .accessibilityIdentifier("group-access-request-\(r.openID)")
-        }
-    }
-
-    private static func modeName(_ mode: FeishuGroupAccessMode) -> String {
-        switch mode {
-        case .ownerOnly: String(localized: "Only Me")
-        case .allowlist: String(localized: "People I Allow")
-        case .everyoneInAllowedChats: String(localized: "Everyone in Allowed Groups")
         }
     }
 

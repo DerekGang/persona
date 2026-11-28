@@ -170,17 +170,32 @@ struct AssistantStaticHeader: View {
                 Text(manager.name)
                     .font(nameFont)
                     .foregroundStyle(Color.primary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.7)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                HStack(spacing: Theme.Space.s) {
-                    Text(AssistantSwitcherText.line(manager, now: .now))
-                        .font(Theme.Font.label)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    HubSwitcher(compact: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.Space.s) {
+                        Text(AssistantSwitcherText.line(manager, now: .now))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        HubSwitcher(compact: true)
+                    }
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(AssistantSwitcherText.line(manager, now: .now))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HubSwitcher(compact: true, fitsWidth: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scaledFrame(minHeight: Theme.Size.tapTarget)
         .accessibilityIdentifier("assistant-title")

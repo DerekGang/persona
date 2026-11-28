@@ -1,17 +1,19 @@
 // Settings' way to every subscription window while the sidebar card is hidden below its attention threshold.
 import { useRef, useState } from "react";
 import { t } from "../../i18n";
-import { useUsageWindows } from "../../lib/usage-windows";
+import { useUsageWindows, type UnconnectedProvider } from "../../lib/usage-windows";
 import { Button } from "../../ui/atoms";
 import { lazyDialog } from "../LazyOverlay";
+import { UsageUnconnectedLoader } from "../UsageUnconnectedLoader";
 import { Row } from "./SettingsParts";
 
-const UsagePopover = lazyDialog<{ open: boolean; accounts: ReturnType<typeof useUsageWindows>; anchor?: HTMLElement | null; onClose: () => void }>(
-  () => import("../UsagePopover").then((m) => ({ open, accounts, anchor, onClose }) => <m.UsagePopover open={open} accounts={accounts} anchor={anchor} onClose={onClose} />),
+const UsagePopover = lazyDialog<{ open: boolean; accounts: ReturnType<typeof useUsageWindows>; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; onClose: () => void }>(
+  () => import("../UsagePopover").then((m) => ({ open, accounts, unconnected, anchor, onClose }) => <m.UsagePopover open={open} accounts={accounts} unconnected={unconnected} anchor={anchor} onClose={onClose} />),
 );
 
 export function UsageSettingsRow() {
   const [open, setOpen] = useState(false);
+  const [unconnected, setUnconnected] = useState<readonly UnconnectedProvider[]>([]);
   const trigger = useRef<HTMLButtonElement>(null);
   const accounts = useUsageWindows();
   return (
@@ -19,7 +21,8 @@ export function UsageSettingsRow() {
       <Row label={t("usage.title")} hint={t("usage.settings_hint")} wrapHint anchor="usage">
         <Button ref={trigger} onClick={() => setOpen(true)}>{t("usage.view_all")}</Button>
       </Row>
-      <UsagePopover open={open} accounts={accounts} anchor={trigger.current} onClose={() => setOpen(false)} />
+      {open && <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />}
+      <UsagePopover open={open} accounts={accounts} unconnected={unconnected} anchor={trigger.current} onClose={() => setOpen(false)} />
     </>
   );
 }

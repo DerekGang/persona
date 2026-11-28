@@ -129,9 +129,23 @@ struct UsageWindowsTests {
         #expect(UsageWindows.top([staleFull, scoped], n: 5).map(\.id) == ["s", "z"])
     }
 
+    @Test func topChoosesTheLeastProtectionRelativeHeadroom() {
+        let five = UsageAccount(id: "five", provider: "claude", name: "Five",
+                                windows: [win("5h", 300, used: 70, left: 60, protect: 75)], sampledAt: now)
+        let sixteen = UsageAccount(id: "sixteen", provider: "codex", name: "Sixteen",
+                                   windows: [win("5h", 300, used: 84, left: 60, protect: 100)], sampledAt: now)
+        let fifteen = UsageAccount(id: "fifteen", provider: "claude", name: "Fifteen",
+                                   windows: [win("5h", 300, used: 85, left: 60, protect: 100)], sampledAt: now)
+        #expect([five, sixteen, fifteen].map { UsageWindows.headroom($0) } == [5, 16, 15])
+        #expect(UsageWindows.top([sixteen, five, fifteen]).map(\.id) == ["five", "fifteen"])
+        #expect(UsageWindows.top([sixteen, five, fifteen], n: 3).map(\.id) == ["five", "fifteen", "sixteen"])
+    }
+
     @Test func sidebarAttentionUsesTheExistingHeadroomBand() {
         let calm = UsageAccount(id: "calm", provider: "codex", name: "Calm", windows: [win("5h", 300, used: 60, left: 60)], sampledAt: now)
         let near = UsageAccount(id: "near", provider: "claude", name: "Near", windows: [win("5h", 300, used: 81, left: 60)], sampledAt: now)
+        let degraded = UsageAccount(id: "degraded", provider: "claude", name: "Degraded",
+                                    windows: [win("5h", 300, used: 10, left: 60)], sampledAt: now, problem: "unreachable")
         let protected = UsageAccount(id: "protected", provider: "claude", name: "Protected",
                                      windows: [win("7d", 10080, used: 70, left: 60, protect: 80)], sampledAt: now)
         let scoped = UsageAccount(id: "scoped", provider: "claude", name: "Scoped",
@@ -139,6 +153,7 @@ struct UsageWindowsTests {
         #expect(UsageWindows.headroom(near.windows[0]) == 19)
         #expect(!UsageWindows.needsAttention(calm))
         #expect(UsageWindows.needsAttention(near))
+        #expect(UsageWindows.needsAttention(degraded), "a degraded source wins over calm-looking saved numbers, as on web")
         #expect(UsageWindows.needsAttention(protected), "the protection line is the relevant limit")
         #expect(!UsageWindows.needsAttention(scoped), "a model allowance alone does not make the plan account tight")
     }

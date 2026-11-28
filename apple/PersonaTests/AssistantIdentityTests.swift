@@ -78,4 +78,22 @@ struct AssistantIdentityTests {
         #expect(model.currentAssistant?.id == "assistant")
         #expect(model.managerRoster?.isMulti == false, "an installing assistant is not a second installed assistant")
     }
+
+    @Test func staticHeaderHasAFlexibleLargeTextFallback() throws {
+        let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: apple.appending(path: "Persona/Views/Assistant/AssistantSwitcher.swift"), encoding: .utf8)
+        let start = try #require(source.range(of: "struct AssistantStaticHeader"))
+        let end = try #require(source.range(of: "/// The sidebar's header by default",
+                                            range: start.upperBound..<source.endIndex))
+        let header = source[start.lowerBound..<end.lowerBound]
+        #expect(header.contains("ViewThatFits(in: .horizontal)"))
+        #expect(header.contains("HubSwitcher(compact: true, fitsWidth: true)"))
+        #expect(header.contains(".lineLimit(2)"))
+        #expect(header.contains(".minimumScaleFactor(0.8)"))
+
+        let hub = try String(contentsOf: apple.appending(path: "Persona/DesignSystem/HubComponents.swift"), encoding: .utf8)
+        #expect(hub.contains("var fitsWidth = false"))
+        #expect(hub.contains(".minimumScaleFactor(0.75)"))
+        #expect(hub.contains(".fixedSize(horizontal: !fitsWidth, vertical: true)"))
+    }
 }
