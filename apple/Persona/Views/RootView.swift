@@ -308,6 +308,7 @@ struct RootView: View {
 @MainActor private struct RootTabs: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var widthClass
     @State private var pad = PadRouter()
     /// The Separate layout's tabs in the new look (#4206): each its own part of the one sidebar's column, its own
     /// selection, beside its own page.
@@ -315,6 +316,12 @@ struct RootView: View {
     @State private var agentsPart = UnifiedSidebar(part: .agents)
     /// Where the system puts its bars down the side (the open iPhone Duo on its side): the columns' top margin there.
     @State private var barEdge: HorizontalEdge?
+    /// The Persona/Agents `TabView` owns the system tab bar, so only this root may publish the one-row split chrome.
+    private var oneRowToolbar: Bool {
+        IPadOneRowToolbar.uses(isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                               isRegularWidth: widthClass == .regular,
+                               root: .personaAgentsTabs)
+    }
     #endif
 
     var body: some View {
@@ -336,6 +343,7 @@ struct RootView: View {
             #endif
         }
         #if os(iOS)
+        .environment(\.ipadOneRowToolbar, oneRowToolbar)
         .environment(\.splitSideBars, barEdge != nil) // the columns' top margin under side bars (#4853)
         .readsVerticalBarEdge($barEdge)
         .modifier(PadRoutes(router: pad))
@@ -502,6 +510,9 @@ extension EnvironmentValues {
     /// The Agents page's New Session sheet, presented by RootView on iOS (it outlives the tree a fold or an unfold builds
     /// again, #2836); nil, the page presents its own.
     @Entry var newAgentShown: Binding<Bool>? = nil
+    /// The regular-width Persona/Agents `TabView` owns the top system tab bar, so a split detail may put its controls in
+    /// that row (#2564). `RootTabs` publishes it; the merged `SidebarRoot` and shell leave it false.
+    @Entry var ipadOneRowToolbar = false
 }
 
 /// A tab's page, drawn again only by what it reads itself. Each tab's badge (the agents waiting, the inbox's Needs You) is read

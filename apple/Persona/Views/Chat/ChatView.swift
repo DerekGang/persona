@@ -184,6 +184,8 @@ struct ChatView: View {
     /// The Persona conversation in the shell (docs/apple/ios.md「New shell」).
     @Environment(\.shellChat) private var shellChat
     @Environment(\.shell) private var shell
+    /// Published by `RootTabs` only: the Persona/Agents tabs own the top system tab bar this chat shares (#2564).
+    @Environment(\.ipadOneRowToolbar) private var ipadOneRowToolbar
     /// iPhone Duo's bars down the side: the shell's bar over the Persona conversation is the side rail (`ShellSideRail`).
     @Environment(\.shellRailEdge) private var railEdge
     /// Room under the assistant's top bar for what the page draws there (a space conversation's categories, #13500).
@@ -230,14 +232,7 @@ struct ChatView: View {
     /// A regular-width iPad's split detail has its page controls in the tab bar's row, so neither page leaves room for a
     /// floating bar (#2564).
     private var oneRowChrome: Bool {
-        #if os(iOS)
-        host == nil
-            && IPadOneRowToolbar.uses(isPad: UIDevice.current.userInterfaceIdiom == .pad,
-                                      isRegularWidth: split != nil,
-                                      isSplitDetail: split != nil)
-        #else
-        false
-        #endif
+        host == nil && ipadOneRowToolbar
     }
     /// The Agents chat's title and actions are system toolbar items in that row, and its custom header is gone.
     private var oneRowToolbar: Bool { style == .dev && oneRowChrome }
@@ -4325,6 +4320,10 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
         .background(Theme.pageBackground)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { oneRowContextHeight = $0 }
+        #if os(iOS)
+        .sheet(item: $reviewRequest, onDismiss: handleReviewDismiss) { r in reviewPage(r) }
+        #endif
+        .modifier(SideSessionsPresentation(parent: key, on: host == nil, ui: sideUI))
     }
 
     /// Back: out of files / Git to the chat first, then off the page.
@@ -4451,7 +4450,7 @@ struct ChatView: View {
                     }
                 }
             }
-            Menu { moreMenuItems } label: { Label("More", systemImage: Theme.Icon.more) }
+            moreMenu { Label("More", systemImage: Theme.Icon.more) }
         }
     }
 

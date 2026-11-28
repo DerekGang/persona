@@ -188,12 +188,12 @@ struct UnifiedSidebarColumn<Agents: View>: View {
     /// (`SplitDetail.drawer`): an iPad's sidebar column can read compact by its own width.
     @Environment(\.splitDetail) private var split
     @Environment(\.splitShowList) private var showList
+    /// Published by `RootTabs` only: the Persona/Agents system tab bar shares this row (#2564).
+    @Environment(\.ipadOneRowToolbar) private var ipadOneRowToolbar
     private var inDrawer: Bool { split?.drawer == true }
     /// The head is a system toolbar item on a regular-width iPad, in the tab bar's row (#2564).
     private var oneRowToolbar: Bool {
-        IPadOneRowToolbar.uses(isPad: UIDevice.current.userInterfaceIdiom == .pad,
-                               isRegularWidth: split != nil,
-                               isSplitDetail: split != nil)
+        ipadOneRowToolbar
     }
     let state: UnifiedSidebar
     /// The Agents list, given the Persona rows to hold above its own (none for the Agents tab's part).

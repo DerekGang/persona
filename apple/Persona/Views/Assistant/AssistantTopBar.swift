@@ -145,18 +145,22 @@ struct AssistantTopBar: View {
             .frame(width: Theme.Size.hairline, height: Theme.Size.hairline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    sidebarToolbarButton
+                    if !(sidebarCounts && sidebarIsColumn && sidebarShown) {
+                        sidebarToolbarButton
+                    }
                     personaToolbarMenu
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.tap()
-                        newConversation()
-                    } label: {
-                        Label(String(localized: "New Chat [Quick Actions ea4b29]"), systemImage: Theme.Icon.compose)
+                if !newChatInSidebar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Haptics.tap()
+                            newConversation()
+                        } label: {
+                            Label(String(localized: "New Chat [Quick Actions ea4b29]"), systemImage: Theme.Icon.compose)
+                        }
+                        .disabled(key == nil)
+                        .accessibilityIdentifier("assistant-new")
                     }
-                    .disabled(key == nil)
-                    .accessibilityIdentifier("assistant-new")
                 }
             }
     }
@@ -180,7 +184,9 @@ struct AssistantTopBar: View {
             menuItems(link)
         } label: {
             HStack(spacing: Theme.Space.xs) {
-                PersonaDot(size: Theme.Size.icon, state: model.personaState(key, machineID: machineID))
+                if !faceInColumn {
+                    PersonaDot(size: Theme.Size.icon, state: model.personaState(key, machineID: machineID))
+                }
                 if let hint {
                     ThemedIcon(Theme.Icon.successFilled).foregroundStyle(Theme.positive)
                     Text(hint).lineLimit(1)

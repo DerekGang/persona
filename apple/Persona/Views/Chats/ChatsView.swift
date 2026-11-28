@@ -252,6 +252,8 @@ struct ChatsView: View {
     /// The Sidebar layout (#6332): this list is the sidebar's, the Persona sidebar's rows over it, and the page beside it
     /// starts at the Persona conversation (`UnifiedSidebarColumn`); nil in the Separate layout.
     @Environment(\.unifiedSidebar) private var unified
+    /// Published by `RootTabs` only: this list and its detail share the Persona/Agents system tab bar's row (#2564).
+    @Environment(\.ipadOneRowToolbar) private var ipadOneRowToolbar
     @State private var path = NavigationPath()
     /// Which space page sits at which depth of `path` (only this view pushes them), so a chat opened from a space
     /// page goes back to it instead of stacking another copy.
@@ -273,13 +275,7 @@ struct ChatsView: View {
     private var ownsTop: Bool { widthClass != .regular && unified == nil }
     /// A regular-width iPad's split: the sidebar head and the detail controls share the iPadOS tab bar's row (#2564).
     private var oneRowToolbar: Bool {
-        #if os(iOS)
-        IPadOneRowToolbar.uses(isPad: UIDevice.current.userInterfaceIdiom == .pad,
-                               isRegularWidth: split != nil,
-                               isSplitDetail: split != nil)
-        #else
-        false
-        #endif
+        ipadOneRowToolbar
     }
     #if os(iOS)
     /// The Separate layout's tab at regular width, the system's tab bar across the top: the split makes the tab bar's

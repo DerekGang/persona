@@ -21,6 +21,8 @@ nonisolated enum AssistantCurrentNavigation {
 struct AssistantView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var widthClass
+    /// Published by `RootTabs` only: the Persona/Agents tabs own the system tab bar this page shares (#2564).
+    @Environment(\.ipadOneRowToolbar) private var ipadOneRowToolbar
     /// The ChatGPT-style shell (docs/apple/ios.md「New shell」): it owns the drawer, and pushes its pages here.
     @Environment(\.shell) private var shell
     #if os(iOS)
@@ -111,13 +113,7 @@ struct AssistantView: View {
     /// A regular-width iPad's split detail: its controls go in the iPadOS tab bar's row, and the page leaves no room for
     /// a floating bar (`AssistantTopBar.inOneRowToolbar`; #2564).
     private var oneRowToolbar: Bool {
-        #if os(iOS)
-        IPadOneRowToolbar.uses(isPad: UIDevice.current.userInterfaceIdiom == .pad,
-                               isRegularWidth: split != nil,
-                               isSplitDetail: split != nil)
-        #else
-        false
-        #endif
+        ipadOneRowToolbar
     }
 
     /// The sidebar column has the shell's places (Inbox, To-dos, Machines) and Settings (the iPad, `padRouter`).
