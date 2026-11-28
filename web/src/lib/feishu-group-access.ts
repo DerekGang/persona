@@ -136,6 +136,24 @@ export function modeDetail(mode: GroupAccessMode): string {
   }
 }
 
+/** The mode's short name: the clean title a collapsed "Share with others" row shows. */
+export function modeLabel(mode: GroupAccessMode): string {
+  switch (mode) {
+    case "allowlist":
+      return t("settings-feishubot.group_access_mode_allowlist");
+    case "everyone_in_allowed_chats":
+      return t("settings-feishubot.group_access_mode_everyone");
+    default:
+      return t("settings-feishubot.group_access_mode_owner_only");
+  }
+}
+
+/** Anything that must stay visible and editable: another mode, an allowlist or tool, a blocked entry, or a request. */
+export function sharingConfigured(p: GroupAccessPolicy, recent: readonly GroupRequest[] = []): boolean {
+  return p.mode !== "owner_only" || p.allowed_users.length > 0 || p.allowed_chats.length > 0 ||
+    p.blocked_users.length > 0 || p.blocked_chats.length > 0 || p.guest_tools.length > 0 || recent.length > 0;
+}
+
 /** Allowing a recent request: the person goes on the allowed people, and their group on the allowed groups (both
  *  modes that answer guests need the group). Entries already listed keep their labels. */
 export function allowRequest(p: GroupAccessPolicy, r: GroupRequest): GroupAccessPolicy {

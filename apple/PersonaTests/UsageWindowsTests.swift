@@ -7,8 +7,10 @@ import PersonaWire
 struct UsageWindowsTests {
     let now = Date(timeIntervalSince1970: 1_793_000_000)
 
-    private func win(_ label: String, _ mins: Int, used: Double, left: TimeInterval?, model: String? = nil) -> UsageWindow {
-        UsageWindow(label: label, windowMinutes: mins, usedPercent: used, resetsAt: left.map { now.addingTimeInterval($0) }, model: model)
+    private func win(_ label: String, _ mins: Int, used: Double, left: TimeInterval?, model: String? = nil,
+                     protect: Double? = nil) -> UsageWindow {
+        UsageWindow(label: label, windowMinutes: mins, usedPercent: used, resetsAt: left.map { now.addingTimeInterval($0) },
+                    model: model, protectPercent: protect)
     }
 
     @Test func decodesTheHubsAnswer() throws {
@@ -125,6 +127,20 @@ struct UsageWindowsTests {
         let staleFull = UsageAccount(id: "z", provider: "codex", name: "Z", windows: [win("5h", 300, used: 99, left: 60)], sampledAt: now, stale: true)
         #expect(UsageWindows.top([scoped, staleFull, onlyModel, high]).map(\.id) == ["h", "m"])
         #expect(UsageWindows.top([staleFull, scoped], n: 5).map(\.id) == ["s", "z"])
+    }
+
+    @Test func sidebarAttentionUsesTheExistingHeadroomBand() {
+        let calm = UsageAccount(id: "calm", provider: "codex", name: "Calm", windows: [win("5h", 300, used: 60, left: 60)], sampledAt: now)
+        let near = UsageAccount(id: "near", provider: "claude", name: "Near", windows: [win("5h", 300, used: 81, left: 60)], sampledAt: now)
+        let protected = UsageAccount(id: "protected", provider: "claude", name: "Protected",
+                                     windows: [win("7d", 10080, used: 70, left: 60, protect: 80)], sampledAt: now)
+        let scoped = UsageAccount(id: "scoped", provider: "claude", name: "Scoped",
+                                  windows: [win("5h", 300, used: 30, left: 60), win("7d", 10080, used: 100, left: 60, model: "Fable")], sampledAt: now)
+        #expect(UsageWindows.headroom(near.windows[0]) == 19)
+        #expect(!UsageWindows.needsAttention(calm))
+        #expect(UsageWindows.needsAttention(near))
+        #expect(UsageWindows.needsAttention(protected), "the protection line is the relevant limit")
+        #expect(!UsageWindows.needsAttention(scoped), "a model allowance alone does not make the plan account tight")
     }
 
     @Test func sourcesPlanAndProblem() {

@@ -65,6 +65,7 @@ const button = (text: string) => [...document.body.querySelectorAll<HTMLButtonEl
 const input = (label: string) => document.body.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
 const select = (label: string) => document.body.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
 const switchNamed = (label: string) => document.body.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+const share = () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("settings-feishubot.group_access_share")))!;
 const typeInto = (el: HTMLInputElement, value: string) =>
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
@@ -104,14 +105,31 @@ describe("FeishuGroupAccess", () => {
   });
 
   it("hides the lists the mode does not use", async () => {
-    api.get.mockResolvedValue(access({ policy: policy({ mode: "owner_only" }) }));
+    api.get.mockResolvedValue(access({
+      policy: policy({ mode: "owner_only", allowed_users: [], allowed_chats: [], guest_tools: [] }),
+      recent_requests: [],
+    }));
     await render();
+    expect(share().getAttribute("aria-expanded")).toBe("false");
+    expect(share().textContent).toContain(t("settings-feishubot.group_access_mode_owner_only"));
+    expect(document.body.querySelector(`select[aria-label="${t("settings-feishubot.group_access_mode")}"]`)).toBeNull();
+    click(share());
     expect(select(t("settings-feishubot.group_access_mode")).value).toBe("owner_only");
     const headings = [...document.body.querySelectorAll("h2")].map((h) => h.textContent);
     expect(headings).not.toContain(t("settings-feishubot.group_access_groups"));
     expect(headings).not.toContain(t("settings-feishubot.group_access_people"));
     expect(headings).not.toContain(t("settings-feishubot.group_access_tools"));
     expect(headings).toContain(t("settings-feishubot.group_access_blocked"));
+  });
+
+  it("auto-expands existing group sharing and keeps its values editable", async () => {
+    api.get.mockResolvedValue(access());
+    await render();
+    expect(share().getAttribute("aria-expanded")).toBe("true");
+    expect(select(t("settings-feishubot.group_access_mode")).value).toBe("allowlist");
+    expect(input(t("settings-feishubot.group_access_person_id"))).toBeNull();
+    expect(document.body.textContent).toContain("Teammate A");
+    expect(document.body.textContent).toContain("Project");
   });
 
   it("changes the mode by putting the whole policy at the revision on screen", async () => {

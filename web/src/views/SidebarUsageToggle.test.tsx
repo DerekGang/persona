@@ -9,16 +9,17 @@ import { SIDEBAR_USAGE_KEY, sidebarUsageShown } from "../lib/sidebar-usage";
 import type { UsageAccount } from "../lib/usage-windows";
 import { SidebarUsage } from "./UsageBars";
 import { SidebarUsageRow } from "./settings/LookSettings";
+import { UsageSettingsRow } from "./settings/UsageSettingsRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const accounts: UsageAccount[] = [
+let accounts: UsageAccount[] = [
   {
     id: "a",
     provider: "codex",
     name: "账号 a",
     sampled_at: new Date().toISOString(),
-    windows: [{ label: "5h", window_minutes: 300, used_percent: 50, resets_at: new Date(Date.now() + 3600_000).toISOString() }],
+    windows: [{ label: "5h", window_minutes: 300, used_percent: 86, resets_at: new Date(Date.now() + 3600_000).toISOString() }],
   },
 ];
 
@@ -29,6 +30,7 @@ let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
+  accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 86 }] }];
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -46,6 +48,27 @@ describe("sidebar usage card setting", () => {
     expect(sidebarUsageShown()).toBe(true);
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
     expect(host.textContent).toContain("账号 a");
+  });
+
+  it("stays hidden well below the limit and appears near it", async () => {
+    accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 24 }] }];
+    await act(async () => root.render(<SidebarUsage />));
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+
+    accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 86 }] }];
+    await act(async () => root.render(<SidebarUsage />));
+    expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+  });
+
+  it("keeps every window reachable from Settings while the sidebar card is hidden", async () => {
+    accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 24 }] }];
+    await act(async () => root.render(<UsageSettingsRow />));
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+    const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
+    await act(async () => view.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(document.body.querySelector("[data-usage-popover]")).not.toBeNull();
+    expect(document.body.textContent).toContain("账号 a");
   });
 
   it("is gone once the setting is off, and back when it is turned on", async () => {

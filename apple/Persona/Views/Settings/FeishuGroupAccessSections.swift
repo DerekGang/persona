@@ -6,16 +6,25 @@ import SwiftUI
 /// drawn.
 struct FeishuGroupAccessSections: View {
     var model: FeishuGroupAccessModel
+    @State private var sharingOpen = false
+
+    private var sharingConfigured: Bool {
+        guard let access = model.access else { return false }
+        return access.policy.sharingConfigured || !access.recentRequests.isEmpty
+    }
 
     var body: some View {
         Group {
             if let access = model.access, access.paired {
-                modeSection(access)
-                if access.policy.mode != .ownerOnly { groupsSection(access) }
-                if access.policy.mode == .allowlist { peopleSection(access) }
-                if !access.recentRequests.isEmpty { requestsSection(access) }
-                blockedSection(access)
-                if access.policy.mode != .ownerOnly { toolsSection(access) }
+                sharingSection(access)
+                if sharingOpen {
+                    modeSection(access)
+                    if access.policy.mode != .ownerOnly { groupsSection(access) }
+                    if access.policy.mode == .allowlist { peopleSection(access) }
+                    if !access.recentRequests.isEmpty { requestsSection(access) }
+                    blockedSection(access)
+                    if access.policy.mode != .ownerOnly { toolsSection(access) }
+                }
             } else if let e = model.loadError {
                 Section(String(localized: "Group Access")) {
                     LoadProblem(text: e, labeled: false)
@@ -23,12 +32,49 @@ struct FeishuGroupAccessSections: View {
                 }
             }
         }
+        .onChange(of: sharingConfigured, initial: true) { _, configured in
+            if configured { sharingOpen = true }
+        }
         .sheet(item: Binding(get: { model.adding }, set: { model.adding = $0 })) { kind in
             FeishuGroupAccessAddSheet(model: model, kind: kind)
         }
     }
 
     // MARK: Sections
+
+    /// The clean owner-only default: one row with the mode, and the advanced policy only when asked for or already set.
+    private func sharingSection(_ access: FeishuGroupAccess) -> some View {
+        Section {
+            Button {
+                withAnimation(Theme.Motion.state) { sharingOpen.toggle() }
+            } label: {
+                HStack(spacing: Theme.Space.m) {
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text("Share with others")
+                            .font(Theme.Font.bodyStrong)
+                            .foregroundStyle(Color.primary)
+                        Text(Self.modeName(access.policy.mode))
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: Theme.Space.s)
+                    ThemedIcon(Theme.Icon.disclosure)
+                        .font(Theme.Font.captionStrong)
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(sharingOpen ? 90 : 0))
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Share with others")
+            .accessibilityValue(sharingOpen ? String(localized: "Expanded") : String(localized: "Collapsed"))
+            .accessibilityIdentifier("group-access-share")
+        } header: {
+            Text("Group Access")
+        } footer: {
+            Text("Who besides you may @ the bot in a group, and what they may use. Blocked people and groups are refused in every mode.")
+        }
+    }
 
     private func modeSection(_ access: FeishuGroupAccess) -> some View {
         Section {
@@ -58,10 +104,6 @@ struct FeishuGroupAccessSections: View {
             if let e = model.error, !e.isEmpty {
                 LoadProblem(text: e, labeled: false)
             }
-        } header: {
-            Text("Group Access")
-        } footer: {
-            Text("Who besides you may @ the bot in a group, and what they may use. Blocked people and groups are refused in every mode.")
         }
     }
 

@@ -49,6 +49,13 @@ nonisolated struct FeishuGroupAccessPolicy: Codable, Equatable, Sendable {
     var guestTools: [String]
     var perChatHourly: Int
 
+    /// Anything that must stay visible and editable when "Share with others" opens: another mode, an allowlist or tool,
+    /// or a saved block. A clean owner-only policy is the default clean view.
+    var sharingConfigured: Bool {
+        mode != .ownerOnly || !allowedUsers.isEmpty || !allowedChats.isEmpty || !blockedUsers.isEmpty ||
+            !blockedChats.isEmpty || !guestTools.isEmpty
+    }
+
     enum CodingKeys: String, CodingKey {
         case mode
         case allowedUsers = "allowed_users"
@@ -57,6 +64,12 @@ nonisolated struct FeishuGroupAccessPolicy: Codable, Equatable, Sendable {
         case blockedChats = "blocked_chats"
         case guestTools = "guest_tools"
         case perChatHourly = "per_chat_hourly"
+    }
+
+    init(mode: FeishuGroupAccessMode, allowedUsers: [FeishuGroupUser], allowedChats: [FeishuGroupChat],
+         blockedUsers: [FeishuGroupUser], blockedChats: [FeishuGroupChat], guestTools: [String], perChatHourly: Int) {
+        (self.mode, self.allowedUsers, self.allowedChats, self.blockedUsers, self.blockedChats, self.guestTools, self.perChatHourly) =
+            (mode, allowedUsers, allowedChats, blockedUsers, blockedChats, guestTools, perChatHourly)
     }
 
     /// Lenient like the web's reading: a missing list is empty, an unknown mode is owner_only.

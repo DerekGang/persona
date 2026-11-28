@@ -110,6 +110,9 @@ public nonisolated enum UsageWindows {
     public static let sampleMaxAge: TimeInterval = 3 * 24 * 3600
     /// From this used percentage a bar turns to the caution colour.
     public static let warnPercent: Double = 80
+    /// The remaining headroom from which a bar is merely calm, as the web's `REMAINING_OK_HEADROOM`: below it the quota
+    /// is close enough to the limit (or its protection line) to earn the sidebar's room.
+    public static let remainingOKHeadroom: Double = 20
     /// The pace is not judged in the first part of a window: a few minutes in, any use is "ahead".
     public static let paceQuietFraction: Double = 0.05
     /// How far (percentage points) the actual use may be from the expected before it is over / under.
@@ -222,6 +225,20 @@ public nonisolated enum UsageWindows {
     public static func fullest(_ a: UsageAccount) -> Double {
         let plan = a.windows.filter { $0.model == nil }
         return (plan.isEmpty ? a.windows : plan).map(\.usedPercent).max() ?? 0
+    }
+
+    /// The room above protection for this window, on the used-percentage scale: `protect - used`, or `100 - used` when
+    /// the hub reports no protection line. The web computes the same value as remaining minus reserve (#13173).
+    public static func headroom(_ w: UsageWindow) -> Double {
+        (w.protectPercent ?? 100) - w.usedPercent
+    }
+
+    /// Whether the sidebar should surface this account: one of its plan windows (or only a model's when there is no
+    /// plan window) has less than the existing calm band left. This is not a second threshold: it is the same
+    /// `remainingOKHeadroom` rule the web bars color by.
+    public static func needsAttention(_ a: UsageAccount) -> Bool {
+        let plan = a.windows.filter { $0.model == nil }
+        return (plan.isEmpty ? a.windows : plan).contains { headroom($0) < remainingOKHeadroom }
     }
 
     /// Where an account was seen, for people: the computers that read it by name (an older hub only says "a computer"),

@@ -59,6 +59,13 @@ import Testing
         #expect(FeishuGroupAccessText.validID("ou x") == nil && FeishuGroupAccessText.validID("") == nil)
         #expect(FeishuGroupAccessText.hourlyChoices(20) == [5, 10, 20, 40, 60, 120])
         #expect(FeishuGroupAccessText.hourlyChoices(7) == [5, 7, 10, 20, 40, 60, 120])
+        let clean = FeishuGroupAccessPolicy(
+            mode: .ownerOnly, allowedUsers: [], allowedChats: [], blockedUsers: [], blockedChats: [],
+            guestTools: [], perChatHourly: 20)
+        #expect(!clean.sharingConfigured)
+        #expect(FeishuGroupAccessPolicy(
+            mode: .ownerOnly, allowedUsers: [FeishuGroupUser(openID: "ou_x")], allowedChats: [], blockedUsers: [],
+            blockedChats: [], guestTools: [], perChatHourly: 20).sharingConfigured)
     }
 
     /// An older hub (404): nothing is drawn, and nothing is wrong. Anything else is a real failure.

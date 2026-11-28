@@ -1,10 +1,11 @@
-// The sidebar's bottom (#2432, docs/server/usage-windows.md): the two accounts with lowest remaining headroom as thin bars;
-// a click opens a popover with every window of every account, its reset countdown, protection reserve, unified reset timeline,
-// and adaptive multi-column layout. Hidden entirely while the hub has no data.
+// The sidebar's bottom (#2432, docs/server/usage-windows.md): while remaining headroom is no longer green, the accounts or
+// pinned windows that need attention as thin bars. A click opens a popover with every window of every account, its reset
+// countdown, protection reserve, unified reset timeline, and adaptive multi-column layout. Below that band it stays hidden;
+// Settings keeps every account reachable.
 import { useSidebarUsageShown } from "../lib/sidebar-usage";
 import { type ComponentType, useEffect, useRef, useState } from "react";
 import { t as tr } from "../i18n";
-import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx } from "../ui/atoms";
 import { lazyDialog } from "./LazyOverlay";
 
@@ -135,7 +136,9 @@ export function SidebarUsage() {
 }
 
 function SidebarUsageShown() {
-  return <SidebarUsageInner accounts={useUsageWindows()} />;
+  const accounts = useUsageWindows();
+  const pinned = usePinnedUsageAccounts();
+  return sidebarUsageNeedsAttention(accounts, pinned) ? <SidebarUsageInner accounts={accounts} /> : null;
 }
 
 function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
