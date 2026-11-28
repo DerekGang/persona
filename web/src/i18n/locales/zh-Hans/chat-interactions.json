@@ -101,7 +101,7 @@
   "no": "否",
   "clear_field": "清空此项",
   "secret_note": "此项内容不会保存，离开页面后需重新填写。",
-  "unsupported_form": "此请求无法在此完成，请交给电脑继续处理。",
+  "unsupported_form": "此请求无法在此完成，请在电脑上继续完成。",
   "url_server": "MCP 服务器：{server}",
   "url_server_unknown": "未提供",
   "url_host": "目标主机：{host}",

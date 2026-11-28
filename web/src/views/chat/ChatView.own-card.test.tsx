@@ -325,6 +325,12 @@ describe("cards the chat's own turn waits on", () => {
     }
   });
 
+  it("does not name a hand-back action in unsupported-form copy in any language", () => {
+    for (const copy of [zh, en, ja]) {
+      expect(copy.unsupported_form).not.toMatch(/Leave to computer|交给电脑处理|コンピューターに任せる/);
+    }
+  });
+
   it("omits unavailable Skip, keeps the plain reason, and leaves hand-back available", async () => {
     Object.assign(getState(), { interactions: [bash, question], answered: {} });
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));

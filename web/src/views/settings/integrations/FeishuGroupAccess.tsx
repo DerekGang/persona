@@ -82,6 +82,9 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
   const { policy, limits, available_tools: tools, recent_requests: requests } = access;
   const groupsOn = policy.mode !== "owner_only";
   const peopleOn = policy.mode === "allowlist";
+  const groupsVisible = groupsOn || policy.allowed_chats.length > 0;
+  const peopleVisible = peopleOn || policy.allowed_users.length > 0;
+  const toolsVisible = groupsOn || policy.guest_tools.length > 0;
   const off = saving || busy;
   const topicSuggestions = (status.topic_chats ?? []).filter((g) => !hasMember(policy.allowed_chats, g.chat_id));
 
@@ -123,7 +126,7 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
           </Row>
         </Group>
 
-        {groupsOn && (
+        {groupsVisible && (
           <Group title={t("settings-feishubot.group_access_groups")} footer={t("settings-feishubot.group_access_groups_footer")}>
             <MemberRows
               kind="chat"
@@ -137,7 +140,7 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
           </Group>
         )}
 
-        {peopleOn && (
+        {peopleVisible && (
           <Group title={t("settings-feishubot.group_access_people")} footer={t("settings-feishubot.group_access_people_footer")}>
             <MemberRows
               kind="user"
@@ -179,7 +182,7 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
           />
         </Group>
 
-        {groupsOn && (
+        {toolsVisible && (
           <Group title={t("settings-feishubot.group_access_tools")} footer={t("settings-feishubot.group_access_tools_footer")}>
             {tools.length === 0 && <p className="px-4 py-2.5 text-label text-ink-3">{t("settings-feishubot.group_access_no_tools")}</p>}
             {tools.map((tool) => {
