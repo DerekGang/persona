@@ -3432,10 +3432,10 @@ It follows Settings when pages are reordered and folds away with Pages. In the p
 below the row of icons containing Settings. Status text wraps and inline actions keep their single-line labels.
 Opening the status takes the user to Settings › Hub.
 
-The Labs reminder (#15802) helps people who want to try a feature find it in Settings. The main sidebar's Settings
-entry and the Settings category list put a still accent dot beside their existing labels when an experiment is available,
-off and unseen. The labels include the reminder for screen readers. The dots clear on opening the Labs category. Each new
-card keeps a small `Pill` beside the experiment's title for that visit, using the existing description.
+The Labs reminder (#15802) helps people who want to try a feature find it in Settings. The Settings category list puts
+a still accent dot beside Labs when an experiment is available, off and unseen. The label includes the reminder for
+screen readers. The dot clears on opening the Labs category. Each new card keeps a small `Pill` beside the experiment's
+title for that visit, using the existing description.
 
 Admit a temporary trial of a real feature or a choice between the stable and new implementations of one capability.
 Keep the stable default and a lossless rollback, with a linked tracking issue for graduation or removal. Put shipped
@@ -4689,8 +4689,8 @@ unchanged. New here, each with why the existing pattern did not fit:
 - **By hierarchy | By tag**: the map header's segmented control (on a phone over the map's corner, where the header has
   no room). By tag draws a project under each of its tags with where it sits in the tree under its name; no drag there.
 - **The panel is the project's home**: where it sits, sub-projects (Move out), milestones (edit in place: title,
-  target date, acceptance), its own yesterday notes (never its parent's), and a **Report** tab that says reports come
-  later. On a phone it rises as a sheet over the map.
+  target date, acceptance), and its own yesterday notes (never its parent's). On a phone it rises as a sheet over the
+  map.
 
 ## Repository link preview
 
