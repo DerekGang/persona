@@ -453,7 +453,7 @@ class PersonaOnlyTests(unittest.TestCase):
 
         stale_sources = {
             "Persona/Views/Settings/SettingsView.swift": ["Claude can read the data you turn on"],
-            "Persona/Views/Interactions/InteractionViews.swift": ['agentName ?? "Claude"'],
+            "Persona/Views/Interactions/InteractionViews.swift": ['agentName ?? "Claude"', 'agentName ?? "the agent"'],
             "Persona/Views/Mail/MailViews.swift": ["Ask Claude [Mail Views"],
             "Persona/PhoneTools/PhoneTool.swift": ["Let Claude send you local notifications"],
             "Persona/Views/Chat/Rewind.swift": ["Rewind timed out: Claude on the computer"],

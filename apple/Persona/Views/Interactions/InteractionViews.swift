@@ -1198,8 +1198,9 @@ struct PlanForm: View {
 
     @ViewBuilder private var answers: some View {
         if rejecting {
-            // The card's own agent: a runtime's plan (DSH…) names it, as AgentPermissionForm does; nil is Claude Code.
-            TextField(String(localized: "Tell \(agentName ?? "the agent") what to change…"), text: $feedback, axis: .vertical)
+            // The card's own agent: a runtime's plan (DSH…) names it, as AgentPermissionForm does; the default is nil.
+            TextField(agentName.map { String(localized: "Tell \($0) what to change…") }
+                      ?? String(localized: "Tell the agent what to change…"), text: $feedback, axis: .vertical)
                 .lineLimit(2...6)
                 .padding(Theme.Space.m)
                 .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
