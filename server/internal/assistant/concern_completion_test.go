@@ -166,3 +166,120 @@ func TestConcernPRMergeSkipsReferenceAndUnfinishedChild(t *testing.T) {
 		t.Fatalf("unfinished concern child did not block the PR wake: %v (child %s)", pendingKinds(s, concern.ID), child.ID)
 	}
 }
+
+func TestConcernCloseoutBeforePRMergeStillWakesForMerge(t *testing.T) {
+	st := &todoReadyRepoStore{memStore: &memStore{}}
+	s, _ := newTodoReadyService(t, st)
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	ctx, now := context.Background(), time.Now()
+	concern := concernTodo(t, s, "Will the release be delayed?", "conv1")
+	const pr = "https://github.com/example/app/pull/79"
+	st.setRepo(concern.ID, repository.TaskSet{TodoID: concern.ID, Repositories: []repository.TaskRepository{{
+		Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: pr, Role: repository.LinkRoleDelivery}},
+	}}})
+	forge := &prsForge{byNumber: map[int]TodoPRStatus{79: {State: "open", HeadOID: "h"}}}
+	s.deploy.forge = forge
+	s.sweepPRStatuses(ctx, now)
+
+	child := createRequestAndPiece(t, s, "conv1", "Check the release gate", "", concern.ID, nil)
+	if _, err := s.editTodo(ctx, child.ID, dbTodoDoneEdit(true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pendingParentCloseout(s, concern.ID); !ok {
+		t.Fatal("completed child did not queue parent_closeout")
+	}
+	sendPendingPRConflicts(s)
+
+	forge.byNumber[79] = TodoPRStatus{State: "merged", HeadOID: "h"}
+	s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+	if _, ok := pendingPRMerged(s, concern.ID, pr); !ok {
+		t.Fatalf("a PR that was open at closeout did not wake on merge: %v", pendingKinds(s, concern.ID))
+	}
+}
+
+func TestConcernPRWakeBeforeNewChildStillWakesForCloseout(t *testing.T) {
+	st := &todoReadyRepoStore{memStore: &memStore{}}
+	s, _ := newTodoReadyService(t, st)
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	ctx, now := context.Background(), time.Now()
+	concern := concernTodo(t, s, "Check the release", "conv1")
+	const pr = "https://github.com/example/app/pull/80"
+	st.setRepo(concern.ID, repository.TaskSet{TodoID: concern.ID, Repositories: []repository.TaskRepository{{
+		Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: pr, Role: repository.LinkRoleDelivery}},
+	}}})
+	s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{80: {State: "merged", HeadOID: "h"}}}
+	s.sweepPRStatuses(ctx, now)
+	if _, ok := pendingPRMerged(s, concern.ID, pr); !ok {
+		t.Fatal("merged concern PR did not queue its first wake")
+	}
+	sendPendingPRConflicts(s)
+
+	child := createRequestAndPiece(t, s, "conv1", "Finish the verification", "", concern.ID, nil)
+	if _, err := s.editTodo(ctx, child.ID, dbTodoDoneEdit(true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pendingParentCloseout(s, concern.ID); !ok {
+		t.Fatalf("a new completed child was hidden by the old PR wake: %v", pendingKinds(s, concern.ID))
+	}
+}
+
+func TestConcernWakeReadyStatesAreReservedAcrossKinds(t *testing.T) {
+	s, _ := newTodoReadyService(t, &memStore{})
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	const ready = "children:todo_child|merged=[\"https://github.com/example/app/pull/81\"]"
+	s.signal(superviseSignal{Todo: "todo_parent", Kind: sigParentCloseout, Key: "children:todo_child", ConcernReady: ready})
+	s.signal(superviseSignal{Todo: "todo_parent", Kind: sigPRMerged, Key: "pr@merged", ConcernReady: ready})
+	if !s.pendingSignalKind("todo_parent", sigParentCloseout) || s.pendingSignalKind("todo_parent", sigPRMerged) {
+		t.Fatalf("one ready state produced two wakes: %v", pendingKinds(s, "todo_parent"))
+	}
+}
+
+func TestConcernReadyKeyScopesByTodoAndExcludesReferencePRs(t *testing.T) {
+	parentA := Todo{ID: "todo_concern_a", Kind: db.KindConcern}
+	parentB := Todo{ID: "todo_concern_b", Kind: db.KindConcern}
+	child := Todo{ID: "todo_child"}
+	if readyA, readyB := concernReadyKey(parentA, []Todo{child}, nil), concernReadyKey(parentB, []Todo{child}, nil); readyA == readyB {
+		t.Fatal("ready keys for different concerns collided")
+	}
+
+	st := &todoReadyRepoStore{memStore: &memStore{}}
+	s, _ := newTodoReadyService(t, st)
+	const reference = "https://github.com/example/app/pull/81"
+	st.setRepo(parentA.ID, repository.TaskSet{TodoID: parentA.ID, Repositories: []repository.TaskRepository{{
+		Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: reference, Role: repository.LinkRoleReference}},
+	}}})
+	parentA.PRStatus = &TodoPRStatus{URL: reference, State: "merged"}
+	merged, err := s.concernMergedDeliveryPRs(context.Background(), parentA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(merged) != 0 {
+		t.Fatalf("reference PR entered the ready fingerprint: %v", merged)
+	}
+}
+
+func TestStaleConcernReservationDoesNotBlockALaterWake(t *testing.T) {
+	s, _ := newTodoReadyService(t, &memStore{})
+	b := &s.supervise
+	b.mu.Lock()
+	b.init()
+	const ready = "concern:todo_parent|children:|merged=[]"
+	old := superviseSignal{Todo: "todo_parent", Kind: sigParentCloseout, Key: "children:", ConcernReady: ready}
+	b.pending[old.id()] = old
+	b.reserveConcernReadyLocked(old)
+	delete(b.pending, old.id())
+	b.sent[old.id()] = old.Key
+	next := superviseSignal{Todo: "todo_parent", Kind: sigPRMerged, Key: "pr@merged", ConcernReady: ready}
+	blockedWhileSent := b.concernReadyTakenLocked(next)
+	delete(b.sent, old.id())
+	blockedAfterDrop := b.concernReadyTakenLocked(next)
+	b.mu.Unlock()
+	if !blockedWhileSent {
+		t.Fatal("an accepted but not yet marked wake lost its ready-state reservation")
+	}
+	if blockedAfterDrop {
+		t.Fatal("a dropped wake left a stale ready-state reservation")
+	}
+}

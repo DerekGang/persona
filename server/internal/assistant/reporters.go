@@ -238,6 +238,12 @@ func (s *Service) dropSupervisionFor(tasks []Todo) int {
 	var regather []superviseSignal
 	b.mu.Lock()
 	b.init()
+	for ready, owner := range b.concernReady {
+		if ids[owner.Todo] {
+			owner.InQueue = false
+			b.concernReady[ready] = owner
+		}
+	}
 	for key, g := range b.pending {
 		if ids[g.Todo] {
 			delete(b.pending, key)

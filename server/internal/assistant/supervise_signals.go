@@ -102,7 +102,11 @@ type superviseSignal struct {
 	PendingPredecessors []string
 	PRURL               string // the followed PR, revalidated before delivery
 	// GenerationKey distinguishes a concern's post-reopen PR-merge wake from the one before it.
-	GenerationKey  string              `json:"generation_key,omitempty"`
+	GenerationKey string `json:"generation_key,omitempty"`
+	// ConcernReady names the complete concern state this wake covers: its completed children and
+	// the delivery PRs observed merged at that point. Parent-closeout and PR-merge paths use it to
+	// deduplicate each other atomically without suppressing a later, genuinely different state.
+	ConcernReady   string              `json:"concern_ready,omitempty"`
 	PREventID      string              `json:"pr_event_id,omitempty"` // names a review or comment, including during owner decisions
 	BlockerPRs     []string            `json:"blocker_prs,omitempty"`
 	MergeTrainTurn *mergeTrainTurnWake `json:"merge_train_turn,omitempty"`
@@ -169,6 +173,13 @@ type superviseSignal struct {
 	// JudgeDown: an unjudged stop because the judge itself failed (no model set up, or the service kept failing), not
 	// because it read the turn and could not tell. It is not urgent (urgent): such stops are told together.
 	JudgeDown bool `json:"judge_down,omitempty"`
+}
+
+type concernWakeReservation struct {
+	ID      string
+	Key     string
+	Todo    string
+	InQueue bool
 }
 
 // breakerFallback is what a circuit-breaker fallback note says (prompts.BreakerNote): its kind and their facts.
@@ -332,15 +343,16 @@ type superviseBook struct {
 	failedBatchMu       sync.Mutex
 	failedBatches       failedStartBatchDoc
 	failedBatchesLoaded bool
-	pending             map[string]superviseSignal   // by todo|kind
-	pendingLoadMu       sync.Mutex                   // one durable pending restoration at a time
-	pendingLoaded       bool                         // the durable pending has been merged into pending
-	sent                map[string]string            // todo|kind → the key last told
-	taken               map[string]string            // todo|kind → the key a running digest took and has not marked sent yet (#17838)
-	asks                map[string]string            // todo → what its agent last asked (InteractionRaised)
-	last                time.Time                    // when the last supervision message went out
-	queued              map[string][]superviseSignal // conversation → the signals of the message still waiting in its queue
-	batch               map[string]time.Time         // conversation → its routine batch's first-signal deadline
+	pending             map[string]superviseSignal        // by todo|kind
+	concernReady        map[string]concernWakeReservation // concern-ready string → the queued wake that owns it
+	pendingLoadMu       sync.Mutex                        // one durable pending restoration at a time
+	pendingLoaded       bool                              // the durable pending has been merged into pending
+	sent                map[string]string                 // todo|kind → the key last told
+	taken               map[string]string                 // todo|kind → the key a running digest took and has not marked sent yet (#17838)
+	asks                map[string]string                 // todo → what its agent last asked (InteractionRaised)
+	last                time.Time                         // when the last supervision message went out
+	queued              map[string][]superviseSignal      // conversation → the signals of the message still waiting in its queue
+	batch               map[string]time.Time              // conversation → its routine batch's first-signal deadline
 	// legacyBackground: legacyBackgroundKey(conversation, todo) → an old notice reached this background conversation,
 	// so it may finish that task. relayState persists the same grant across manager restarts.
 	legacyBackground map[string]bool
@@ -379,6 +391,9 @@ func (b *superviseBook) init() {
 		b.pending, b.sent, b.asks = map[string]superviseSignal{}, map[string]string{}, map[string]string{}
 		b.sideLinks = map[string][]string{}
 		b.legacyBackground = map[string]bool{}
+	}
+	if b.concernReady == nil {
+		b.concernReady = map[string]concernWakeReservation{}
 	}
 	if b.sideLinks == nil {
 		b.sideLinks = map[string][]string{}
@@ -473,6 +488,12 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 		if _, newer := b.pending[id]; !newer {
 			b.pending[id] = g
 		}
+	}
+	for _, g := range queued {
+		b.reserveQueuedConcernReadyLocked(g)
+	}
+	for _, g := range b.pending {
+		b.reserveConcernReadyLocked(g)
 	}
 	b.pendingLoaded = true
 	if len(b.pending) > 0 {
@@ -1109,6 +1130,10 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	b := &s.supervise
 	b.mu.Lock()
 	b.init()
+	if b.concernReadyTakenLocked(g) {
+		b.mu.Unlock()
+		return false
+	}
 	// Source-backed events need a durable receipt. Their fingerprints deduplicate delivery even
 	// after the digest has dequeued the signal and the source retries its cursor write.
 	sourceBacked := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" || g.PREventID != ""
@@ -1207,10 +1232,103 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 		}
 		pending[g.id()] = g
 	})
+	b.reserveConcernReadyLocked(g)
 	b.pending[g.id()] = g
 	s.scheduleDigestLocked(time.Now())
 	b.mu.Unlock()
 	return persisted
+}
+
+// concernReadyTakenLocked reports whether another queued wake already owns the same complete
+// concern state. The reservation covers the window between taking a signal from pending and
+// persisting its durable marker, which is otherwise invisible to the other wake path.
+func (b *superviseBook) concernReadyTakenLocked(g superviseSignal) bool {
+	if g.ConcernReady == "" {
+		return false
+	}
+	if owner, ok := b.concernReady[g.ConcernReady]; ok {
+		if owner.ID == g.id() {
+			return false
+		}
+		if b.concernWakeReservationLiveLocked(owner) {
+			return true
+		}
+		delete(b.concernReady, g.ConcernReady)
+	}
+	for id, cur := range b.pending {
+		if id != g.id() && cur.Todo == g.Todo && cur.ConcernReady == g.ConcernReady {
+			return true
+		}
+	}
+	for _, queue := range b.queued {
+		for _, cur := range queue {
+			if cur.Todo == g.Todo && cur.ConcernReady == g.ConcernReady {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b *superviseBook) concernWakeReservationLiveLocked(owner concernWakeReservation) bool {
+	if cur, ok := b.pending[owner.ID]; ok && cur.Key == owner.Key {
+		return true
+	}
+	if b.taken[owner.ID] == owner.Key {
+		return true
+	}
+	if b.sent[owner.ID] == owner.Key {
+		return true
+	}
+	if owner.InQueue {
+		return true
+	}
+	for _, queue := range b.queued {
+		for _, cur := range queue {
+			if cur.id() == owner.ID && cur.Key == owner.Key {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reserveConcernReadyLocked gives g ownership of its complete concern state and drops a stale
+// reservation belonging to an older stretch in the same signal slot.
+func (b *superviseBook) reserveConcernReadyLocked(g superviseSignal) {
+	for ready, owner := range b.concernReady {
+		if owner.ID == g.id() && ready != g.ConcernReady {
+			delete(b.concernReady, ready)
+		}
+	}
+	if g.ConcernReady != "" {
+		b.concernReady[g.ConcernReady] = concernWakeReservation{ID: g.id(), Key: g.Key, Todo: g.Todo}
+	}
+}
+
+func (b *superviseBook) reserveQueuedConcernReadyLocked(g superviseSignal) {
+	b.reserveConcernReadyLocked(g)
+	if g.ConcernReady == "" {
+		return
+	}
+	owner := b.concernReady[g.ConcernReady]
+	owner.InQueue = true
+	b.concernReady[g.ConcernReady] = owner
+}
+
+// releaseConcernReady frees reservations after a wake is durably recorded or discarded as moot.
+func (s *Service) releaseConcernReady(list []superviseSignal) {
+	b := &s.supervise
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, g := range list {
+		if g.ConcernReady == "" {
+			continue
+		}
+		if owner, ok := b.concernReady[g.ConcernReady]; ok && owner.ID == g.id() {
+			delete(b.concernReady, g.ConcernReady)
+		}
+	}
 }
 
 // scheduleDigestLocked sets the timer for when the pending signals are due; s.supervise.mu is held.

@@ -2,7 +2,9 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,9 +24,10 @@ const parentCloseoutWakesKey = "assistant.parent_closeout_wakes"
 
 // parentCloseoutWakeMarker records that open parent to-do TodoID was already woken for canonical children set Key.
 type parentCloseoutWakeMarker struct {
-	Key    string    `json:"key"`
-	Target string    `json:"target,omitempty"`
-	At     time.Time `json:"at"`
+	Key      string    `json:"key"`
+	Target   string    `json:"target,omitempty"`
+	ReadyKey string    `json:"ready_key,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 func isOutsideDecisionTodo(id string) bool {
@@ -74,6 +77,59 @@ func (s *Service) childDeliveryPRs(ctx context.Context, child Todo) ([]string, e
 		add(u)
 	}
 	return out, nil
+}
+
+// concernMergedDeliveryPRs is the stable set of delivery PRs already observed merged for a concern
+// and its real children. It is part of the concern-ready fingerprint, so a PR merging after an
+// earlier closeout wake is a new state rather than a duplicate.
+func (s *Service) concernMergedDeliveryPRs(ctx context.Context, parent Todo, children []Todo) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	add := func(t Todo) error {
+		delivery, err := s.todoDeliveryPRs(ctx, t)
+		if err != nil {
+			return err
+		}
+		for _, u := range delivery {
+			f, ok := todoObservedPRState(t, u)
+			if !ok || !strings.EqualFold(f.State, "merged") {
+				continue
+			}
+			key := normalizePRKey(u)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, key)
+		}
+		return nil
+	}
+	if err := add(parent); err != nil {
+		return nil, err
+	}
+	for _, child := range children {
+		if err := add(child); err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func concernReadyKey(parent Todo, children []Todo, merged []string) string {
+	normalized := slices.Clone(merged)
+	sort.Strings(normalized)
+	raw, _ := json.Marshal(normalized)
+	return "concern:" + parent.ID + "|" + parentCloseoutKey(parent, children) + "|merged=" + string(raw)
+}
+
+func (s *Service) concernReadyKey(ctx context.Context, parent Todo) (string, error) {
+	children := s.realPartOfChildren(parent)
+	merged, err := s.concernMergedDeliveryPRs(ctx, parent, children)
+	if err != nil {
+		return "", err
+	}
+	return concernReadyKey(parent, children, merged), nil
 }
 
 // checkParentCloseoutReady reports whether parent is an open to-do with no active Agent whose real part_of children
@@ -234,26 +290,36 @@ func (s *Service) loadParentCloseoutWakesLocked(ctx context.Context) error {
 	return nil
 }
 
-// parentCloseoutWakeRecorded reports whether parent todoID already has a persisted wake marker for key.
-func (s *Service) parentCloseoutWakeRecorded(ctx context.Context, todoID, key string) (bool, error) {
+func (s *Service) parentCloseoutWakeMarkerFor(ctx context.Context, todoID string) (parentCloseoutWakeMarker, bool, error) {
 	b := &s.todos
 	b.parentCloseoutMu.Lock()
 	defer b.parentCloseoutMu.Unlock()
 	if err := s.loadParentCloseoutWakesLocked(ctx); err != nil {
-		return false, err
+		return parentCloseoutWakeMarker{}, false, err
 	}
 	m, ok := b.parentCloseoutWakes[todoID]
-	return ok && m.Key == key, nil
+	return m, ok, nil
 }
 
-// parentCloseoutWakeFor reports whether the concern's current complete child generation already has a durable wake.
-func (s *Service) parentCloseoutWakeFor(ctx context.Context, parent Todo) bool {
-	children, _, ready, err := s.checkParentCloseoutReady(ctx, parent)
-	if err != nil || !ready {
+// parentCloseoutWakeRecorded reports whether parent todoID already has a persisted wake marker for key.
+func (s *Service) parentCloseoutWakeRecorded(ctx context.Context, todoID, key string) (bool, error) {
+	m, ok, err := s.parentCloseoutWakeMarkerFor(ctx, todoID)
+	return err == nil && ok && m.Key == key, err
+}
+
+// parentCloseoutCoversPRMerge reports whether the durable child-closeout wake for this
+// generation already included prURL in its merged-PR snapshot. A PR that was still open at
+// closeout time is not covered, so its later merge still wakes the concern.
+func (s *Service) parentCloseoutCoversPRMerge(ctx context.Context, parent Todo) bool {
+	readyKey, err := s.concernReadyKey(ctx, parent)
+	if err != nil || readyKey == "" {
 		return false
 	}
-	recorded, err := s.parentCloseoutWakeRecorded(ctx, parent.ID, parentCloseoutKey(parent, children))
-	return err == nil && recorded
+	m, ok, err := s.parentCloseoutWakeMarkerFor(ctx, parent.ID)
+	if err != nil || !ok {
+		return false
+	}
+	return m.ReadyKey != "" && m.ReadyKey == readyKey
 }
 
 // parentCloseoutTold persists idempotent wake markers for delivered or durably queued sigParentCloseout signals.
@@ -281,13 +347,24 @@ func (s *Service) parentCloseoutTold(ctx context.Context, list []superviseSignal
 	now := time.Now().UTC()
 	changed := false
 	for _, g := range wakes {
+		ready := g.ConcernReady
 		if cur, ok := next[g.Todo]; ok && cur.Key == g.Key {
+			if ready == "" && cur.ReadyKey != "" {
+				continue
+			}
+			if cur.ReadyKey == ready {
+				continue
+			}
+			cur.ReadyKey = ready
+			next[g.Todo] = cur
+			changed = true
 			continue
 		}
-		next[g.Todo] = parentCloseoutWakeMarker{Key: g.Key, Target: g.To, At: now}
+		next[g.Todo] = parentCloseoutWakeMarker{Key: g.Key, Target: g.To, ReadyKey: ready, At: now}
 		changed = true
 	}
 	if !changed {
+		s.releaseConcernReady(wakes)
 		return
 	}
 	if st := s.store(); st != nil {
@@ -297,6 +374,7 @@ func (s *Service) parentCloseoutTold(ctx context.Context, list []superviseSignal
 		}
 	}
 	b.parentCloseoutWakes = next
+	s.releaseConcernReady(wakes)
 }
 
 // pruneParentCloseoutWakes removes wake markers for closed or deleted parents.
@@ -346,6 +424,11 @@ func (s *Service) clearSentParentCloseout(list []superviseSignal) {
 		if g.Kind == sigParentCloseout && b.sent[g.id()] == g.Key {
 			delete(b.sent, g.id())
 		}
+		if g.ConcernReady != "" {
+			if owner, ok := b.concernReady[g.ConcernReady]; ok && owner.ID == g.id() {
+				delete(b.concernReady, g.ConcernReady)
+			}
+		}
 	}
 }
 
@@ -361,6 +444,11 @@ func (s *Service) resetParentCloseoutWake(ctx context.Context, todoID string) {
 	b.mu.Lock()
 	delete(b.pending, sigID)
 	delete(b.sent, sigID)
+	for ready, owner := range b.concernReady {
+		if owner.Todo == todoID {
+			delete(b.concernReady, ready)
+		}
+	}
 	b.mu.Unlock()
 
 	tb := &s.todos
@@ -401,16 +489,24 @@ func (s *Service) maybeEmitParentCloseout(ctx context.Context, parent Todo) {
 	if recorded {
 		return
 	}
-	if parent.isConcern() && (s.pendingSignalKind(parent.ID, sigPRMerged) || s.concernPRMergedWakeFor(ctx, parent)) {
-		return // the direct delivery PR path already told this concern's completed outcome
+	readyKey := ""
+	if parent.isConcern() {
+		if s.concernPRMergedCoversReady(ctx, parent) {
+			return // the direct delivery PR path already told this concern's complete outcome
+		}
+		merged, err := s.concernMergedDeliveryPRs(ctx, parent, children)
+		if err == nil {
+			readyKey = concernReadyKey(parent, children, merged)
+		}
 	}
 	cfg := s.settings(ctx)
 	to := s.parentCloseoutSupervisor(ctx, cfg, parent, children)
 	s.signal(superviseSignal{
-		Todo: parent.ID,
-		Kind: sigParentCloseout,
-		Key:  key,
-		To:   to,
+		Todo:         parent.ID,
+		Kind:         sigParentCloseout,
+		Key:          key,
+		To:           to,
+		ConcernReady: readyKey,
 	})
 }
 

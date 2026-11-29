@@ -26,6 +26,7 @@ type prMergeWakeMarker struct {
 	PRURL      string    `json:"pr_url"`
 	State      string    `json:"state"`
 	Generation string    `json:"generation,omitempty"`
+	ReadyKey   string    `json:"ready_key,omitempty"`
 	At         time.Time `json:"at"`
 }
 
@@ -171,28 +172,35 @@ func (s *Service) loadPRMergeWakesLocked(ctx context.Context) error {
 	return nil
 }
 
-// prMergeWakeRecorded reports whether (todoID, prURL, merged) already has a persisted wake marker.
-func (s *Service) prMergeWakeRecorded(ctx context.Context, todoID, prURL string, generation ...string) (bool, error) {
+func (s *Service) prMergeWakeMarkerFor(ctx context.Context, todoID, prURL string, generation ...string) (prMergeWakeMarker, bool, error) {
 	gen := ""
 	if len(generation) > 0 {
 		gen = generation[0]
 	}
 	key := prMergeWakeMarkerKeyFor(todoID, prURL, gen)
 	if key == "" {
-		return false, nil
+		return prMergeWakeMarker{}, false, nil
 	}
 	b := &s.todos
 	b.prMergeWakeMu.Lock()
 	defer b.prMergeWakeMu.Unlock()
 	if err := s.loadPRMergeWakesLocked(ctx); err != nil {
-		return false, err
+		return prMergeWakeMarker{}, false, err
 	}
-	_, ok := b.prMergeWakes[key]
-	return ok, nil
+	m, ok := b.prMergeWakes[key]
+	return m, ok, nil
 }
 
-// concernPRMergedWakeFor reports whether the concern's current direct delivery PR set has a durable merge wake.
-func (s *Service) concernPRMergedWakeFor(ctx context.Context, concern Todo) bool {
+// prMergeWakeRecorded reports whether (todoID, prURL, merged) already has a persisted wake marker.
+func (s *Service) prMergeWakeRecorded(ctx context.Context, todoID, prURL string, generation ...string) (bool, error) {
+	_, ok, err := s.prMergeWakeMarkerFor(ctx, todoID, prURL, generation...)
+	return ok, err
+}
+
+// concernPRMergedCoversReady reports whether a durable PR-merge wake already names this
+// concern's exact complete ready state. A marker from before a new child or another merge is
+// deliberately not enough; the later state still needs its own parent-closeout wake.
+func (s *Service) concernPRMergedCoversReady(ctx context.Context, concern Todo) bool {
 	if !concern.isConcern() {
 		return false
 	}
@@ -207,12 +215,16 @@ func (s *Service) concernPRMergedWakeFor(ctx context.Context, concern Todo) bool
 		}
 	}
 	generation := concernGeneration(concern)
+	readyKey, err := s.concernReadyKey(ctx, concern)
+	if err != nil || readyKey == "" {
+		return false
+	}
 	for _, u := range delivery {
-		recorded, err := s.prMergeWakeRecorded(ctx, concern.ID, u, generation)
+		marker, recorded, err := s.prMergeWakeMarkerFor(ctx, concern.ID, u, generation)
 		if err != nil {
 			return false
 		}
-		if recorded {
+		if recorded && marker.ReadyKey == readyKey {
 			return true
 		}
 	}
@@ -230,6 +242,13 @@ func (s *Service) prMergeWakeTold(ctx context.Context, list []superviseSignal) {
 	}
 	if len(merged) == 0 {
 		return
+	}
+	readyByTodo := map[string]string{}
+	for _, g := range merged {
+		if _, done := readyByTodo[g.Todo]; done {
+			continue
+		}
+		readyByTodo[g.Todo] = g.ConcernReady
 	}
 	b := &s.todos
 	b.prMergeWakeMu.Lock()
@@ -249,7 +268,13 @@ func (s *Service) prMergeWakeTold(ctx context.Context, list []superviseSignal) {
 		if k == "" {
 			return
 		}
-		if _, ok := next[k]; ok {
+		ready := readyByTodo[todoID]
+		if cur, ok := next[k]; ok {
+			if cur.ReadyKey == "" && ready != "" {
+				cur.ReadyKey = ready
+				next[k] = cur
+				changed = true
+			}
 			return
 		}
 		next[k] = prMergeWakeMarker{
@@ -257,6 +282,7 @@ func (s *Service) prMergeWakeTold(ctx context.Context, list []superviseSignal) {
 			PRURL:      normalizePRKey(prURL),
 			State:      "merged",
 			Generation: generation,
+			ReadyKey:   ready,
 			At:         now,
 		}
 		changed = true
@@ -282,6 +308,7 @@ func (s *Service) prMergeWakeTold(ctx context.Context, list []superviseSignal) {
 		}
 	}
 	if !changed {
+		s.releaseConcernReady(merged)
 		return
 	}
 	if st := s.store(); st != nil {
@@ -291,6 +318,7 @@ func (s *Service) prMergeWakeTold(ctx context.Context, list []superviseSignal) {
 		}
 	}
 	b.prMergeWakes = next
+	s.releaseConcernReady(merged)
 }
 
 // prunePRMergeWakes removes wake markers for closed or deleted to-dos so the stored map stays bounded by open tasks.
@@ -340,6 +368,11 @@ func (s *Service) clearSentPRMerged(list []superviseSignal) {
 		if g.Kind == sigPRMerged && b.sent[g.id()] == g.Key {
 			delete(b.sent, g.id())
 		}
+		if g.ConcernReady != "" {
+			if owner, ok := b.concernReady[g.ConcernReady]; ok && owner.ID == g.id() {
+				delete(b.concernReady, g.ConcernReady)
+			}
+		}
 	}
 }
 
@@ -365,7 +398,7 @@ func (s *Service) maybeEmitUnparkedPRMerged(ctx context.Context, todoID, prURL s
 		return
 	}
 	if cur.isConcern() {
-		if s.pendingSignalKind(cur.ID, sigParentCloseout) || s.parentCloseoutWakeFor(ctx, cur) {
+		if s.parentCloseoutCoversPRMerge(ctx, cur) {
 			return // the children-complete path already told the same concern outcome
 		}
 	} else {
@@ -397,12 +430,17 @@ func (s *Service) maybeEmitUnparkedPRMerged(ctx context.Context, todoID, prURL s
 	if recorded {
 		return
 	}
+	readyKey := ""
+	if cur.isConcern() {
+		readyKey, _ = s.concernReadyKey(ctx, cur)
+	}
 	s.signal(superviseSignal{
 		Todo:          cur.ID,
 		Kind:          sigPRMerged,
 		PRURL:         prURL,
 		Key:           prMergeSignalKeyFor(prURL, generation),
 		GenerationKey: generation,
+		ConcernReady:  readyKey,
 	})
 }
 

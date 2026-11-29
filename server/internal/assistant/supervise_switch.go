@@ -311,6 +311,10 @@ func (s *Service) withdrawSupervision(ctx context.Context, deferred bool) superv
 	clear(b.pending)
 	clear(b.batch)
 	clear(b.queued)
+	for ready, owner := range b.concernReady {
+		owner.InQueue = false
+		b.concernReady[ready] = owner
+	}
 	if b.timer != nil {
 		b.timer.Stop()
 	}
