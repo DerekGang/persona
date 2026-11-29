@@ -11,6 +11,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Profile tools expose the same operations as settings, without copying credentials into model context.
@@ -230,7 +231,7 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 		model = pick.ResolvedModel
 	}
 	if layTier(t, &launcher, &model, &effort) {
-		if speed == "" && (model == "" || model == t.Model) {
+		if speed == "" && (model == "" || proto.SameLauncherModel(model, t.Model)) {
 			speed = t.Speed
 		}
 		if mode == "" && t.PermissionMode != "" {
@@ -257,7 +258,7 @@ func layTier(t ModelTier, launcher, model, effort *string) bool {
 	if *launcher != "" && *launcher != t.Launcher {
 		return false
 	}
-	if *model != "" && *model != t.Model {
+	if *model != "" && !proto.SameLauncherModel(*model, t.Model) {
 		t.Effort = ""
 	}
 	withTier(t, launcher, model, effort)

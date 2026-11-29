@@ -880,7 +880,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			} else {
 				tierChoice = &pick
 				a.Host = cmp.Or(a.Host, t.startHost())
-				if a.Speed == "" && (model == "" || model == t.Model) {
+				if a.Speed == "" && (model == "" || proto.SameLauncherModel(model, t.Model)) {
 					a.Speed = t.Speed
 				}
 				if a.PermissionMode == "" && t.PermissionMode != "" {
