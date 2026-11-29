@@ -176,12 +176,16 @@ func TestAgentStartExplicitTierModelEffortAndSpeed(t *testing.T) {
 	}{
 		{name: "explicit different model", model: "gpt-own", wantModel: "gpt-own"},
 		{name: "explicit same model", model: "gpt-tier", wantModel: "gpt-tier", wantEffort: "high", wantSpeed: "fast"},
+		{name: "explicit alias of the tier model", model: "gpt-tier[1m]", wantModel: "gpt-tier", wantEffort: "high", wantSpeed: "fast"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newSpeedAgentService11141(t)
-			f.agentModels = map[string][]proto.AgentModel{"codex": {{ID: "gpt-tier"}, {ID: "gpt-own"}}}
+			f.agentModels = map[string][]proto.AgentModel{"codex": {{ID: "gpt-tier"}, {ID: "gpt-own"}}, "claude": {{ID: "other"}}}
 			putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": speedTier11141(t,
-				ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high"}, "fast")}, nil)
+				ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high", Candidates: []TierCandidate{
+					{Launcher: "codex", Model: "gpt-tier", Effort: "high", Speed: "fast"},
+					{Launcher: "claude", Model: "other", Effort: "low"},
+				}}, "fast")}, nil)
 			out := runSpeedTool11141(t, s, f, ToolCall{MachineID: "server", SessionID: "sleep-000-0000", Name: "agent_start",
 				Arguments: json.RawMessage(`{"machine":"server","cwd":"/home/me/src/app","prompt":"check the build","tier":"standard","model":"` + tc.model + `"}`)}, true)
 			if out.result.IsError {

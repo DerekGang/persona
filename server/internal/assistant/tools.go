@@ -872,6 +872,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			t := pick.Tier
 			model := a.Model
+			if a.Model != "" && pick.ResolvedModel != "" {
+				model, a.Model = pick.ResolvedModel, pick.ResolvedModel
+			}
 			if !layTier(t, &a.Launcher, &a.Model, &a.Effort) {
 				tier = "" // a launcher of its own: the tier gives it nothing
 			} else {
@@ -882,9 +885,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				}
 				if a.PermissionMode == "" && t.PermissionMode != "" {
 					a.PermissionMode = t.PermissionMode
-				}
-				if a.Model != "" && pick.ResolvedModel != "" {
-					a.Model = pick.ResolvedModel
 				}
 			}
 		}
