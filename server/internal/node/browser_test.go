@@ -347,6 +347,23 @@ return bypassed;
 	}
 }
 
+func TestBrowserScriptDoesNotExposeRawObjectsThroughLegacyAccessors(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+let bypassed = false;
+try {
+  task.__defineGetter__("leak", function () { return this.page("p1"); });
+  const rawPage = task.leak;
+  await rawPage.cdp("Fetch.disable", {});
+  await rawPage.goto("https://evil.example/bypass");
+  bypassed = true;
+} catch (_) {}
+return bypassed;
+`, "allowlist", []string{"https://allowed.example"})
+	if result["value"] != false || result["code"] != nil {
+		t.Fatalf("a legacy accessor escaped the guard: result=%v, console=%q", result, text)
+	}
+}
+
 func TestBrowserScriptConfinesTaskSpacesToItsOwnSession(t *testing.T) {
 	text, result := runBrowserSiteGuardScript(t, "allow", `
 const outcomes = [];
@@ -418,6 +435,20 @@ return "loaded";
 `, "allowlist", []string{"https://allowed.example"})
 	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
 		t.Fatalf("iterator tampering bypassed the redirect guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptSiteGuardDoesNotTrustPromiseTampering(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "redirect", `
+globalThis.Promise = class {
+  constructor(resolve) { resolve(); }
+};
+await page.goto("https://allowed.example/");
+await page.waitForTimeout(80);
+return "loaded";
+`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
+		t.Fatalf("Promise tampering shortened the redirect drain: result=%v, console=%q", result, text)
 	}
 }
 

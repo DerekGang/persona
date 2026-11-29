@@ -668,6 +668,7 @@ function __personaBrowserSiteInit(policy, sites, session) {
   const nativeMapHas = Map.prototype.has;
   const nativeMapSet = Map.prototype.set;
   const nativeObjectPrototype = Object.prototype;
+  const nativePromise = Promise;
   const nativeProxy = Proxy;
   const nativeSet = Set;
   const nativeSetAdd = Set.prototype.add;
@@ -708,7 +709,8 @@ function __personaBrowserSiteInit(policy, sites, session) {
   const startsWith = (value, prefix) => apply(nativeStartsWith, nativeString(value), [prefix]);
   const urlPart = (url, getter) => apply(getter, url, []);
   const leaksRaw = (prop) => prop === "valueOf" || prop === "toJSON" || prop === "__proto__" ||
-    prop === nativeSymbolToPrimitive;
+    prop === "__defineGetter__" || prop === "__defineSetter__" || prop === "__lookupGetter__" ||
+    prop === "__lookupSetter__" || prop === nativeSymbolToPrimitive;
   const guardRequired = (message) => {
     const error = new nativeError("browser_site_guard_required: " + message);
     error.code = "browser_site_guard_required";
@@ -993,7 +995,7 @@ function __personaBrowserSiteInit(policy, sites, session) {
         try {
           await drain(state, await state.rawPage.events());
         } catch (_) {}
-        await new Promise((resolve) => nativeSetTimeout(resolve, 10));
+        await new nativePromise((resolve) => nativeSetTimeout(resolve, 10));
       }
       try {
         await state.rawPage.cdp("Fetch.disable", {});
