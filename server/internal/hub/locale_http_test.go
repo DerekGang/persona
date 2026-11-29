@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,13 +17,17 @@ import (
 )
 
 func accountLanguageCall(t *testing.T, h *Hub, method, body string) (*httptest.ResponseRecorder, map[string]any) {
+	return accountLanguageCallInLanguage(t, h, method, body, "")
+}
+
+func accountLanguageCallInLanguage(t *testing.T, h *Hub, method, body string, lang i18n.Lang) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
 	mux := http.NewServeMux()
 	h.accountLanguageRoutes(mux)
 	r := httptest.NewRequest(method, "/api/v1/settings/account-language", strings.NewReader(body))
 	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{ID: "dev", Role: roleFull}))
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
+	mux.ServeHTTP(&routeLanguageWriter{ResponseWriter: w, language: lang}, r)
 	var out map[string]any
 	if w.Body.Len() > 0 {
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
@@ -29,6 +35,18 @@ func accountLanguageCall(t *testing.T, h *Hub, method, body string) (*httptest.R
 		}
 	}
 	return w, out
+}
+
+func TestAccountLanguageAPIInvalidLocaleIsLocalized(t *testing.T) {
+	h := newTestHub(t)
+	h.store = &settingsStore{vals: map[string][]byte{}}
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		w, got := accountLanguageCallInLanguage(t, h, http.MethodPut, `{"locale":"fr"}`, lang)
+		if w.Code != http.StatusBadRequest || got["code"] != "invalid_locale" ||
+			!strings.Contains(w.Body.String(), i18n.T(lang, "hub-locale.invalid_locale")) {
+			t.Errorf("%s invalid locale: %d %s", lang, w.Code, w.Body.String())
+		}
+	}
 }
 
 func TestAccountLanguageAPISeedUpdateAndValidation(t *testing.T) {
@@ -74,10 +92,14 @@ func TestAccountLanguageAPIWriteFailureLeavesLanguageUnchanged(t *testing.T) {
 	h := newTestHub(t)
 	h.store = store
 	h.loadUserLang(context.Background())
+	var logs bytes.Buffer
+	h.logger = log.New(&logs, "", 0)
 
 	store.failWrite = true
-	w, _ := accountLanguageCall(t, h, http.MethodPut, `{"locale":"ja"}`)
-	if w.Code != http.StatusServiceUnavailable || h.userLang() != i18n.En || string(store.vals[userLocaleSetting]) != `"en"` {
+	w, _ := accountLanguageCallInLanguage(t, h, http.MethodPut, `{"locale":"ja"}`, i18n.En)
+	if w.Code != http.StatusServiceUnavailable || h.userLang() != i18n.En || string(store.vals[userLocaleSetting]) != `"en"` ||
+		!strings.Contains(w.Body.String(), i18n.T(i18n.En, "http-status.unavailable")) ||
+		strings.Contains(w.Body.String(), "database unavailable") || !strings.Contains(logs.String(), "database unavailable") {
 		t.Fatalf("failed PUT: %d %s, effective %s, stored %s", w.Code, w.Body.String(), h.userLang(), store.vals[userLocaleSetting])
 	}
 	store.failWrite = false

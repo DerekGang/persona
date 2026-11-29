@@ -60,7 +60,8 @@ func (h *Hub) accountLanguageRoutes(api *http.ServeMux) {
 		defer cancel()
 		state, err := h.accountLanguage(ctx)
 		if err != nil {
-			writeErr(w, http.StatusServiceUnavailable, err)
+			h.logf("load %s: %v", userLocaleSetting, err)
+			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			return
 		}
 		writeJSON(w, state)
@@ -71,18 +72,19 @@ func (h *Hub) accountLanguageRoutes(api *http.ServeMux) {
 			Locale i18n.Lang `json:"locale"`
 		}
 		if err := decodeJSONBody(w, r, &in, 4<<10); err != nil {
-			writeBodyErr(w, err, err)
+			writeBodyErr(w, err, i18n.Err("http-status.bad_request"))
 			return
 		}
 		if !i18n.Valid(in.Locale) {
-			writeErr(w, http.StatusBadRequest, errors.New("locale must be one of the supported language codes"))
+			writeErrCode(w, http.StatusBadRequest, "invalid_locale", i18n.Err("hub-locale.invalid_locale"))
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), helloStoreTimeout)
 		defer cancel()
 		state, changed, err := h.setAccountLanguage(ctx, in.Locale)
 		if err != nil {
-			writeErr(w, http.StatusServiceUnavailable, err)
+			h.logf("set %s: %v", userLocaleSetting, err)
+			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			return
 		}
 		if changed {

@@ -65,12 +65,20 @@ func TestClientHelloLocaleOnlySeedsUserLanguage(t *testing.T) {
 	store := &settingsStore{vals: map[string][]byte{}}
 	h.store = store
 	h.loadUserLang(ctx)
+	saved := func() i18n.Lang {
+		t.Helper()
+		var locale i18n.Lang
+		if found, err := store.Setting(ctx, userLocaleSetting, &locale); err != nil || !found {
+			t.Fatalf("stored locale: found=%v err=%v", found, err)
+		}
+		return locale
+	}
 	instructions := h.assistantHelloFor(ctx, assistantwire.AssistantID).Locale
 	helloFrom(h, "dev_mac", `{"locale":"en"}`)
 	if h.userLang() != i18n.En {
 		t.Fatalf("the first device's language is the user's: %s", h.userLang())
 	}
-	if got := string(store.vals[userLocaleSetting]); got != `"en"` {
+	if got := saved(); got != i18n.En {
 		t.Fatalf("the first-device seed was not saved: %s", got)
 	}
 	if got := h.assistantHelloFor(ctx, assistantwire.AssistantID).Locale; got != string(i18n.En) || got == instructions {
@@ -95,13 +103,17 @@ func TestClientHelloLocaleOnlySeedsUserLanguage(t *testing.T) {
 		t.Fatal("a hello without a locale changes nothing")
 	}
 	h.onClientHello(mac, []byte(`{"locale":"zh-Hans"}`))
+	h.waitHelloWrites()
+	if got := mac.lang(); got != i18n.ZhHans {
+		t.Fatalf("the Mac's connection language = %q, want zh-Hans", got)
+	}
 	if h.userLang() != i18n.En {
 		t.Fatalf("the Mac changed its language on its open connection and moved the account: %s", h.userLang())
 	}
 	if got := h.assistantHelloFor(ctx, assistantwire.AssistantID).Locale; got != instructions {
 		t.Fatalf("client locale changed the assistant's generated-instruction language: %s -> %s", instructions, got)
 	}
-	if got := string(store.vals[userLocaleSetting]); got != `"en"` {
+	if got := saved(); got != i18n.En {
 		t.Fatalf("client locale rewrote user_locale: %s", got)
 	}
 
@@ -124,8 +136,12 @@ func TestClientHelloLocaleOnlySeedsUserLanguage(t *testing.T) {
 	fresh.store = freshStore
 	fresh.loadUserLang(ctx)
 	helloFrom(fresh, "", `{"locale":"ja"}`)
-	if fresh.userLang() != i18n.Ja || string(freshStore.vals[userLocaleSetting]) != `"ja"` {
-		t.Fatalf("a keyless first full client did not seed: %s / %s", fresh.userLang(), freshStore.vals[userLocaleSetting])
+	var freshSaved i18n.Lang
+	if found, err := freshStore.Setting(ctx, userLocaleSetting, &freshSaved); err != nil || !found {
+		t.Fatalf("fresh stored locale: found=%v err=%v", found, err)
+	}
+	if fresh.userLang() != i18n.Ja || freshSaved != i18n.Ja {
+		t.Fatalf("a keyless first full client did not seed: %s / %s", fresh.userLang(), freshSaved)
 	}
 }
 

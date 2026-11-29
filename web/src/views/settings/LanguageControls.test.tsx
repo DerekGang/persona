@@ -58,7 +58,8 @@ describe("language controls", () => {
   it("keeps the account reply language separate from this browser's UI language", async () => {
     act(() => root.render(<><LanguageRow /><AccountLanguageRow /></>));
     expect(calls[0]).toMatchObject({ path: "/settings/account-language", method: "GET" });
-    await act(async () => calls[0].resolve({ locale: "zh-Hans", configured: true }));
+    await act(async () => calls[0].resolve({ locale: "zh-Hans", configured: false }));
+    expect(host.textContent).toContain("language.account_unset_hint");
 
     const account = host.querySelector<HTMLSelectElement>('select[aria-label="language.account_label"]')!;
     act(() => choose(account, "ja"));
@@ -67,6 +68,8 @@ describe("language controls", () => {
     expect(ui.setPreference).not.toHaveBeenCalled();
     await act(async () => calls.at(-1)!.resolve({ locale: "ja", configured: true }));
     expect(account.value).toBe("ja");
+    expect(host.textContent).toContain("language.account_hint");
+    expect(host.textContent).not.toContain("language.account_unset_hint");
 
     const browser = host.querySelector<HTMLSelectElement>('select[aria-label="language.label"]')!;
     const before = calls.length;

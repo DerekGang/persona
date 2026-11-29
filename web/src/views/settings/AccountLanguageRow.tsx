@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LANG_NAMES, LANGS, t } from "../../i18n";
 import { api, errorText, isAbort, onCredentialChange } from "../../lib/api";
-import { Spinner, toast } from "../../ui/atoms";
+import { cx, Spinner, toast } from "../../ui/atoms";
+import { controlClass } from "./LanguageRow";
 import { Row, RowFailed } from "./SettingsParts";
 
 type AccountLanguage = { locale: string; configured: boolean };
@@ -84,7 +85,7 @@ export function AccountLanguageRow() {
           value={state.locale}
           onChange={(e) => void choose(e.target.value)}
           disabled={busy}
-          className="h-8 min-w-[140px] rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60 max-sm:w-full"
+          className={cx(controlClass, "min-w-[140px] disabled:opacity-60 max-sm:w-full")}
           aria-label={label}
         >
           {LANGS.map((l) => (
