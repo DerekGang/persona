@@ -289,6 +289,28 @@ func TestNoProgressFailedOrDryRunCreateDoesNotStartShortWindow(t *testing.T) {
 	}
 }
 
+func TestNoProgressDryRunCreateAt25MinutesDoesNotResetWindow(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	create := transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr create --dry-run"}`))
+	s := &Service{}
+	for i := 0; i <= 24; i++ {
+		c := spinning(base, i, pollActivity(i))
+		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
+			t.Fatalf("minute %d: raised before the dry-run: %+v", i, g)
+		}
+	}
+	at25 := spinning(base, 25, create)
+	if g, ok := s.noProgressSignal(task, at25, base.Add(25*time.Minute)); ok {
+		t.Fatalf("dry-run create raised immediately: %+v", g)
+	}
+	if g, ok := s.noProgressSignal(task, at25, base.Add(30*time.Minute)); !ok {
+		t.Fatal("dry-run create reset the ordinary 30-minute window")
+	} else if g.Minutes != 30 {
+		t.Fatalf("dry-run signal = %+v", g)
+	}
+}
+
 func TestNoProgressPostPRWindowIsTaskBoundWithinOneStretch(t *testing.T) {
 	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	withPR := Todo{ID: "with-pr", PRURL: "https://github.com/o/r/pull/1",
@@ -308,6 +330,48 @@ func TestNoProgressPostPRWindowIsTaskBoundWithinOneStretch(t *testing.T) {
 		t.Fatal("the same-session task without a PR did not use the ordinary window")
 	} else if g.Minutes != 30 {
 		t.Fatalf("same-session task without a PR signal = %+v", g)
+	}
+}
+
+func TestNoProgressTaskBindingPrecedesObservation(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	withPR := Todo{ID: "with-pr", PRURL: "https://github.com/o/r/pull/1",
+		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	withoutPR := Todo{ID: "without-pr", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	s := &Service{}
+
+	// The first task binds the session watch to its post-PR window.
+	if _, ok := s.noProgressSignal(withPR, spinning(base, 0, pollActivity(0)), base); ok {
+		t.Fatal("the first task raised immediately")
+	}
+	// The second task's new activity must be classified after binding it away from the first task's PR.
+	if _, ok := s.noProgressSignal(withoutPR, spinning(base, 1, transcript.Activity("Bash", json.RawMessage(`{"command":"rg first-read"}`))), base.Add(time.Minute)); ok {
+		t.Fatal("the second task raised immediately")
+	}
+	s.progress.mu.Lock()
+	w := s.progress.m[[2]string{"box", "s1"}]
+	s.progress.mu.Unlock()
+	if w == nil || w.calls != 1 || w.waits != 1 {
+		t.Fatalf("the second task inherited post-PR classification: %+v", w)
+	}
+
+	// Alternate new activities for both tasks; none of the second task's calls may inherit the first task's short window.
+	for i := 2; i <= 9; i++ {
+		task := withPR
+		if i%2 == 0 {
+			task = withoutPR
+		}
+		if g, ok := s.noProgressSignal(task, spinning(base, i, pollActivity(i)), base.Add(time.Duration(i)*time.Minute)); ok {
+			t.Fatalf("minute %d: task %s raised during alternating work: %+v", i, task.ID, g)
+		}
+	}
+	if g, ok := s.noProgressSignal(withoutPR, spinning(base, 10, transcript.Activity("Bash", json.RawMessage(`{"command":"rg second-read"}`))), base.Add(10*time.Minute)); ok {
+		t.Fatalf("the second task used the other task's short window: %+v", g)
+	}
+	if g, ok := s.noProgressSignal(withoutPR, spinning(base, 30, pollActivity(30)), base.Add(30*time.Minute)); !ok {
+		t.Fatal("the second task did not use its ordinary 30-minute window")
+	} else if g.Minutes != 30 {
+		t.Fatalf("second task signal = %+v", g)
 	}
 }
 

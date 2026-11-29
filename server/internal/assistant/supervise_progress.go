@@ -264,8 +264,10 @@ const (
 )
 
 var (
-	waitActivities     = []string{"act_waiting", "act_waiting_task", "act_ci"}
-	progressActivities = []string{"act_edit", "act_write", "act_commit", "act_push", "act_pr_create", "act_pr_merge", "act_release", "act_deploy", "act_test", "act_build"}
+	waitActivities = []string{"act_waiting", "act_waiting_task", "act_ci"}
+	// act_pr_create is deliberately not progress: a failed or dry-run create has no PR identity and must not reset the
+	// ordinary window. A recorded open delivery PR changes later reads to waits through bindPostPR.
+	progressActivities = []string{"act_edit", "act_write", "act_commit", "act_push", "act_pr_merge", "act_release", "act_deploy", "act_test", "act_build"}
 )
 
 func activityKey(line string) string {
@@ -300,6 +302,11 @@ func (s *Service) observeProgress(c proto.Session, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
+	w.observe(c, now)
+}
+
+// observe is observeProgress for a watch whose caller already holds progressBook.mu.
+func (w *spinWatch) observe(c proto.Session, now time.Time) {
 	if p := c.Plan; p != nil {
 		if w.plan && (p.Done > w.planDone || p.Current != w.planCur) {
 			w.restart(now)
@@ -416,27 +423,14 @@ func (s *Service) noProgressSignal(t Todo, c proto.Session, now time.Time) (supe
 	if t.Supervision == nil || c.Assistant || c.State != proto.StateWorking {
 		return superviseSignal{}, false
 	}
-	s.observeProgress(c, now)
-	if aliveBackgroundWork(c, now) {
-		return superviseSignal{}, false
-	}
 	b := &s.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	w := b.m[[2]string{c.MachineID, c.SessionID}]
-	if w == nil {
+	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
+	bindPostPR(w, t)
+	w.observe(c, now)
+	if aliveBackgroundWork(c, now) {
 		return superviseSignal{}, false
-	}
-	if w.postPRTask != "" && w.postPRTask != t.ID {
-		w.postPR, w.postPRTask = false, ""
-	}
-	switch {
-	case openDeliveryPR(t):
-		w.postPR, w.postPRTask = true, t.ID
-	case t.PRURL != "":
-		w.postPR, w.postPRTask = false, ""
-	case w.postPR && w.postPRTask == "":
-		w.postPRTask = t.ID
 	}
 	expect := t.Supervision.ExpectMinutes
 	after := spinAfter(expect)
@@ -450,6 +444,16 @@ func (s *Service) noProgressSignal(t Todo, c proto.Session, now time.Time) (supe
 	g := superviseSignal{Todo: t.ID, Kind: sigNoProgress, Key: noProgressKey(c.SessionID, w.since), Machine: c.MachineID,
 		Session: c.SessionID, Minutes: int(now.Sub(w.since).Minutes()), Calls: w.calls, Waits: w.waits, Detail: w.topLines(3)}
 	return g, true
+}
+
+// bindPostPR makes the watch describe this task before observing its new activity. A watch is per session, so a task
+// with no recorded PR must clear any post-PR state left by another task sharing the session.
+func bindPostPR(w *spinWatch, t Todo) {
+	if openDeliveryPR(t) {
+		w.postPR, w.postPRTask = true, t.ID
+		return
+	}
+	w.postPR, w.postPRTask = false, ""
 }
 
 // openDeliveryPR reports whether t has a delivery PR whose current state is open or not yet known.
