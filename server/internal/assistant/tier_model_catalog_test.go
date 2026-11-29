@@ -157,6 +157,22 @@ func TestExplicitLauncherBypassesTierCatalogInAgentStarts(t *testing.T) {
 	})
 }
 
+func TestTierGivesNothingLeavesTheCallersModelAlone(t *testing.T) {
+	s, _ := pickerService(t, map[string]ModelTier{
+		"dev": {Launcher: "fast", Model: "m0", Candidates: []TierCandidate{
+			{Launcher: "fast", Model: "m0"}, {Launcher: "claude", Model: "m1"},
+		}},
+	})
+	s.tierRank = func(context.Context, tierRankInput) (int, string, bool) { return 1, "score", true }
+	params := map[string]any{"tier": "dev", "launcher": "fast", "model": "m0[1m]"}
+	if err := s.applyStartTier(context.Background(), params); err != nil {
+		t.Fatal(err)
+	}
+	if params["launcher"] != "fast" || params["model"] != "m0[1m]" || params["effort"] != "" || params["speed"] != "" {
+		t.Fatalf("a tier that gives nothing changed the caller's fields: %v", params)
+	}
+}
+
 func TestTierContinuationKeepsItsCandidateWhenAlternativesAreRejected(t *testing.T) {
 	s, _ := tierCatalogService(t, map[string][]proto.AgentModel{
 		"fast":   {{ID: "m0"}},

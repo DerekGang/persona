@@ -872,12 +872,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			t := pick.Tier
 			model := a.Model
+			layModel := a.Model
 			if a.Model != "" && pick.ResolvedModel != "" {
-				model, a.Model = pick.ResolvedModel, pick.ResolvedModel
+				layModel = pick.ResolvedModel
 			}
-			if !layTier(t, &a.Launcher, &a.Model, &a.Effort) {
+			if !layTier(t, &a.Launcher, &layModel, &a.Effort) {
 				tier = "" // a launcher of its own: the tier gives it nothing
 			} else {
+				model, a.Model = layModel, layModel
 				tierChoice = &pick
 				a.Host = cmp.Or(a.Host, t.startHost())
 				if a.Speed == "" && (model == "" || proto.SameLauncherModel(model, t.Model)) {

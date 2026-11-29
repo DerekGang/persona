@@ -227,10 +227,12 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 		return nil
 	}
 	t := pick.Tier
+	layModel := model
 	if facts.Model != "" && pick.ResolvedModel != "" {
-		model = pick.ResolvedModel
+		layModel = pick.ResolvedModel
 	}
-	if layTier(t, &launcher, &model, &effort) {
+	if layTier(t, &launcher, &layModel, &effort) {
+		model = layModel
 		if speed == "" && (model == "" || proto.SameLauncherModel(model, t.Model)) {
 			speed = t.Speed
 		}
