@@ -344,7 +344,7 @@ struct SidebarUsageStrip: View {
                                 }
                                 .font(Theme.Font.label)
                                 .foregroundStyle(.secondary)
-                                UsageMeter(used: used)
+                                UsageMeter(used: used, tone: UsageWindows.tone(a))
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel([a.name, UsageWindows.percentText(used)]

@@ -182,6 +182,26 @@ struct UsageWindowsTests {
         #expect(!UsageWindows.needsAttention(scoped), "a model allowance alone does not make the plan account tight")
     }
 
+    @Test func compactToneUsesProtectionRelativeHeadroom() {
+        let protectedTight = UsageAccount(
+            id: "protected-tight", provider: "codex", name: "Protected",
+            windows: [win("5h", 300, used: 55, left: 60, protect: 60)], sampledAt: now)
+        let protectedPaused = UsageAccount(
+            id: "protected-paused", provider: "codex", name: "Paused",
+            windows: [win("5h", 300, used: 55, left: 60, protect: 55)], sampledAt: now)
+        let calm = UsageAccount(
+            id: "calm", provider: "codex", name: "Calm",
+            windows: [win("5h", 300, used: 30, left: 60)], sampledAt: now)
+        let warned = UsageAccount(
+            id: "warned", provider: "codex", name: "Warned",
+            windows: [win("5h", 300, used: 80, left: 60)], sampledAt: now)
+
+        #expect(UsageWindows.tone(protectedTight) == .caution)
+        #expect(UsageWindows.tone(protectedPaused) == .danger)
+        #expect(UsageWindows.tone(calm) == .calm)
+        #expect(UsageWindows.tone(warned) == .caution)
+    }
+
     @Test func sourcesPlanAndProblem() {
         var a = UsageAccount(id: "a", provider: "codex", name: "Codex Pro", plan: "pro", windows: [], sampledAt: now, local: true, sources: ["Relay"])
         #expect(UsageWindows.sourceNames(a) == ["电脑", "Relay"]) // an older hub: no names, never "this device" (#1907)

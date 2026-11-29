@@ -113,6 +113,8 @@ public nonisolated enum UsageWindows {
     /// The remaining headroom from which a bar is merely calm, as the web's `REMAINING_OK_HEADROOM`: below it the quota
     /// is close enough to the limit (or its protection line) to earn the sidebar's room.
     public static let remainingOKHeadroom: Double = 20
+    /// Below this protection-relative headroom the account reads as danger, matching the web's red band.
+    public static let remainingWarnHeadroom: Double = 5
     /// The pace is not judged in the first part of a window: a few minutes in, any use is "ahead".
     public static let paceQuietFraction: Double = 0.05
     /// How far (percentage points) the actual use may be from the expected before it is over / under.
@@ -254,6 +256,17 @@ public nonisolated enum UsageWindows {
     public static func needsAttention(_ a: UsageAccount) -> Bool {
         if let problem = a.problem?.trimmingCharacters(in: .whitespacesAndNewlines), !problem.isEmpty { return true }
         return headroom(a) < remainingOKHeadroom
+    }
+
+    public enum Tone: Equatable, Sendable { case calm, caution, danger }
+
+    /// How the account's compact meter reads: protection-relative headroom first, with the existing 80%-used warning
+    /// retained when no protection line makes the account tighter.
+    public static func tone(_ a: UsageAccount) -> Tone {
+        let room = headroom(a)
+        if room < remainingWarnHeadroom { return .danger }
+        if room < remainingOKHeadroom || isWarn(fullest(a)) { return .caution }
+        return .calm
     }
 
     /// Where an account was seen, for people: the computers that read it by name (an older hub only says "a computer"),
