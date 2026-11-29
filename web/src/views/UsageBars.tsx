@@ -34,13 +34,13 @@ function StripMeter({ remaining, barClass, label }: { remaining: number; barClas
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
 /** The sidebar's strip. `accounts` as the hub gave them; `unconnected` lists active providers without usage data yet. */
-export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now() }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number }) {
+export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const pinnedIds = usePinnedUsageAccounts();
   const live = liveAccounts(accounts, now);
-  const { items } = selectSidebarUsageItems(live, pinnedIds);
+  const { items } = selectSidebarUsageItems(live, pinnedIds, attentionOnly);
   const notices = live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2);
 
   useEffect(() => {
@@ -146,7 +146,7 @@ function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
   return (
     <>
       <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
-      <UsageBars accounts={accounts} unconnected={unconnected} />
+      <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly />
     </>
   );
 }

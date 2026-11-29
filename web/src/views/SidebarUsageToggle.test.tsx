@@ -158,6 +158,20 @@ describe("sidebar usage card setting", () => {
     expect(host.textContent).toContain("冷却中 · 20 分钟后恢复");
   });
 
+  it("shows the degraded account that opened the card instead of only calmer rows", async () => {
+    const now = Date.now();
+    accounts = [
+      { ...baseAccount, id: "calm-a", name: "平静 A", windows: [{ ...baseAccount.windows[0], used_percent: 40 }] },
+      { ...baseAccount, id: "calm-b", name: "平静 B", windows: [{ ...baseAccount.windows[0], used_percent: 60 }] },
+      { ...baseAccount, id: "degraded", name: "不可达席位", sampled_at: new Date(now).toISOString(), problem: "unreachable", windows: [{ ...baseAccount.windows[0], used_percent: 10 }] },
+    ];
+    await act(async () => root.render(<SidebarUsage />));
+    expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+    expect(host.textContent).toContain("不可达席位");
+    expect(host.textContent).not.toContain("平静 A");
+    expect(host.textContent).not.toContain("平静 B");
+  });
+
   it("keeps provider setup reachable from Settings with no quota accounts", async () => {
     accounts = [];
     await act(async () => root.render(<UsageSettingsRow />));
