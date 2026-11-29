@@ -225,8 +225,8 @@ func TestClaudeDiscoveryOmitsExpiredTemporaryRoots(t *testing.T) {
 	}
 }
 
-// A temporary root first hidden by a complete scan becomes live on the next discovery inside the 30-second refresh
-// window. Both discovery and the settings list must force a new scan instead of reusing either stale snapshot.
+// A temporary root first hidden by a fresh scan stays hidden while that fresh snapshot is reused; after the 30-second
+// window, a normal scan sees the process that started in the meantime.
 func TestClaudeDiscoveryRefreshesBeforeHidingTemporaryRoot(t *testing.T) {
 	n, _, tempRoot := temporaryClaudeDiscoveryNode(t)
 	root := claudeRoot(t, filepath.Join(tempRoot, "restarted"))
@@ -243,12 +243,6 @@ func TestClaudeDiscoveryRefreshesBeforeHidingTemporaryRoot(t *testing.T) {
 	n.cdirs.scanChecked = scan
 	n.cdirs.scanCheckedFresh = scan
 	n.cdirs.scanned = time.Time{}
-	if !n.refreshClaudeDirs() {
-		t.Fatal("initial scan did not run")
-	}
-	if scans != 1 {
-		t.Fatalf("initial scans %d, want 1", scans)
-	}
 	listed := func() (bool, int) {
 		for _, dir := range n.listClaudeDirs() {
 			if sameDir(dir.Path, root) {
@@ -267,12 +261,21 @@ func TestClaudeDiscoveryRefreshesBeforeHidingTemporaryRoot(t *testing.T) {
 		t.Fatal("settings list retained a root discovery hid")
 	}
 
-	live = true // the process starts after the first complete empty scan, inside claudeScanEvery
+	live = true // it starts after the fresh scan, inside the fresh snapshot's cache window
+	if got := n.discoverClaudeDirs(filepath.EvalSymlinks); slices.Contains(got, root) {
+		t.Fatalf("the fresh scan was not reused: %v (scans %d)", got, scans)
+	}
+	if scans != 2 {
+		t.Fatalf("a second forced scan ran inside the cache: scans %d", scans)
+	}
+	n.cdirs.mu.Lock()
+	n.cdirs.scanned = time.Now().Add(-claudeScanEvery - time.Second)
+	n.cdirs.mu.Unlock()
 	if got := n.discoverClaudeDirs(filepath.EvalSymlinks); !slices.Contains(got, root) {
-		t.Fatalf("new live temporary root hidden by the previous scan: %v (scans %d)", got, scans)
+		t.Fatalf("the post-cache scan did not see the live temporary root: %v (scans %d)", got, scans)
 	}
 	if ok, running := listed(); !ok || running != 1 {
-		t.Fatalf("settings list live root: present %v, running %d (scans %d)", ok, running, scans)
+		t.Fatalf("settings list live root after cache expiry: present %v, running %d (scans %d)", ok, running, scans)
 	}
 }
 
@@ -293,14 +296,46 @@ func TestClaudeDiscoveryForcedExpirationUsesFreshScanner(t *testing.T) {
 		return map[int]procEnv{4242: {ConfigDir: root}}, true
 	}
 	n.cdirs.scanned = time.Time{}
-	if !n.refreshClaudeDirs() {
-		t.Fatal("initial scan did not run")
-	}
 	if got := n.discoverClaudeDirs(filepath.EvalSymlinks); !slices.Contains(got, root) {
 		t.Fatalf("forced scan hid a root the fresh scanner saw: %v", got)
 	}
 	if normalCalls != 1 || freshCalls != 1 {
 		t.Fatalf("normal/fresh scans = %d/%d, want 1/1", normalCalls, freshCalls)
+	}
+}
+
+// A root that remains expired is checked with one fresh scan, not one per discovery/list/project/health read; the
+// next check is due after the normal 30-second TTL.
+func TestClaudeDiscoveryReusesFreshScanWithinWindow(t *testing.T) {
+	n, _, tempRoot := temporaryClaudeDiscoveryNode(t)
+	root := claudeRoot(t, filepath.Join(tempRoot, "persistent"))
+	n.setKnownClaudeDirsWithExplicit([]string{root}, &[]string{})
+	n.cdirs.scan = nil
+	normalCalls, freshCalls := 0, 0
+	n.cdirs.scanChecked = func() (map[int]procEnv, bool) {
+		normalCalls++
+		return nil, true
+	}
+	n.cdirs.scanCheckedFresh = func() (map[int]procEnv, bool) {
+		freshCalls++
+		return nil, true
+	}
+	n.cdirs.scanned = time.Time{}
+	for range 2 {
+		n.discoverClaudeDirs(filepath.EvalSymlinks)
+		n.projectDirs()
+		n.healthProjectDirs()
+		n.listClaudeDirs()
+	}
+	if normalCalls != 1 || freshCalls != 1 {
+		t.Fatalf("fresh snapshot was not reused: normal/fresh = %d/%d", normalCalls, freshCalls)
+	}
+	n.cdirs.mu.Lock()
+	n.cdirs.scanned = time.Now().Add(-claudeScanEvery - time.Second)
+	n.cdirs.mu.Unlock()
+	n.discoverClaudeDirs(filepath.EvalSymlinks)
+	if normalCalls != 2 || freshCalls != 2 {
+		t.Fatalf("fresh snapshot was not renewed after the TTL: normal/fresh = %d/%d", normalCalls, freshCalls)
 	}
 }
 

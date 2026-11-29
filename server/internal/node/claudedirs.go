@@ -46,6 +46,7 @@ type claudeDirs struct {
 	scanned          time.Time
 	scanComplete     bool                // the last process scan could read the whole table, command lines and environments
 	scanGeneration   uint64              // increments for every process scan
+	scanFresh        bool                // the last scan was forced to bypass the shared process snapshot
 	scanning         bool                // one process scan is populating the fields above
 	report           func(dirs []string) // tells the hub about newly found directories
 	scan             func() map[int]procEnv
@@ -132,6 +133,7 @@ type claudeDirsSnapshot struct {
 	byPID         map[int]string
 	scanComplete  bool
 	generation    uint64
+	fresh         bool
 }
 
 // claudeDirCandidates is the mixed directory list with where each spelling came from. It deliberately does not
@@ -193,6 +195,7 @@ func (n *Node) claudeDirCandidates() claudeDirsSnapshot {
 			explicitKnown: d.explicitKnown,
 			scanComplete:  d.scanComplete,
 			generation:    d.scanGeneration,
+			fresh:         d.scanFresh,
 		}
 		byPID := make(map[int]string, len(d.byPID))
 		for pid, dir := range d.byPID {
@@ -249,9 +252,9 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 	if n.sessionScope != nil {
 		return claudeDirDiscovery{roots: []string{n.sessionScope.claude}, expired: map[string][]string{}}
 	}
-	scanned := n.refreshClaudeDirs()
+	n.refreshClaudeDirs()
 	snapshot := n.claudeDirCandidates()
-	if !scanned && n.needsFreshClaudeDirScan(snapshot, resolve) {
+	for attempts := 0; attempts < 2 && !snapshot.fresh && n.needsFreshClaudeDirScan(snapshot, resolve); attempts++ {
 		n.refreshClaudeDirsForExpiration(snapshot.generation)
 		snapshot = n.claudeDirCandidates()
 	}
@@ -271,7 +274,7 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 		} else if n.blockedBy(dir, real, snapshot.candidates[0].dir, defaultReal, snapshot.blocked) {
 			continue
 		}
-		if n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
+		if snapshot.fresh && n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
 			snapshot.explicitKnown, snapshot.byPID, snapshot.scanComplete) {
 			expired[real] = append(expired[real], candidate.dir)
 			continue
@@ -658,6 +661,7 @@ func (n *Node) refreshClaudeDirsOnce(force bool, afterGeneration *uint64) (scann
 	}
 	d.scanned = time.Now()
 	d.scanning = true
+	d.scanFresh = false
 	d.scanComplete = false // discovery during the scan must not take the previous result for this one
 	scan := d.scan
 	scanChecked := d.scanChecked
@@ -724,6 +728,7 @@ func (n *Node) refreshClaudeDirsOnce(force bool, afterGeneration *uint64) (scann
 	d.runs = runs
 	d.scanComplete = complete
 	d.scanGeneration++
+	d.scanFresh = force
 	var added []string
 	for _, dir := range byPID {
 		if !slices.Contains(d.found, dir) {
@@ -843,9 +848,12 @@ func scanClaudeProcessesCheckedMode(fresh bool) (map[int]procEnv, bool) {
 		return scanClaudeProcessesOSChecked()
 	}
 	if runtime.GOOS == "linux" {
-		procs, complete := userProcessesChecked()
+		var procs map[int][]string
+		var complete bool
 		if fresh {
 			procs, complete = readProcArgvChecked("/proc", uint32(os.Getuid()))
+		} else {
+			procs, complete = userProcessesChecked()
 		}
 		for pid, argv := range procs {
 			if !isClaudeCmd(argv) {
