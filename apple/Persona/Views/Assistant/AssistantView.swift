@@ -1289,7 +1289,7 @@ struct AssistantHome: View {
             .background(Theme.groupedPage.ignoresSafeArea(edges: .bottom))
         }
         .keepsHeightUnderUndockedKeyboard() // the composer stays at the bottom under a floating keyboard (#2565)
-        .navigationTitle("Persona")
+        .navigationTitle(oneRowToolbar ? "" : "Persona")
         .task(id: launcher) { if pending == nil { await model.warmAssistant(launcher: launcher) } }
         .task(id: effortSource) {
             guard !ChatComposerKind.padCard else { return }
