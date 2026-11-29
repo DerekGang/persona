@@ -657,7 +657,7 @@ const browserMark = "@@persona-browser@@"
 // XHR and other subresources remain the page's own business. It is plain JS in the node's wrapper because ego exposes
 // the browser through page.goto / Page.navigate / Fetch, not through a host-side navigation hook.
 const browserSiteGuardJS = `
-function __personaBrowserSiteInit(policy, sites) {
+function __personaBrowserSiteInit(policy, sites, session) {
   const enabled = policy === "allowlist";
   const nativeApply = Reflect.apply;
   const nativeGet = Reflect.get;
@@ -674,6 +674,7 @@ function __personaBrowserSiteInit(policy, sites) {
   const nativeSetHas = Set.prototype.has;
   const nativeString = String;
   const nativeStartsWith = String.prototype.startsWith;
+  const nativeSymbolToPrimitive = Symbol.toPrimitive;
   const nativeTrim = String.prototype.trim;
   const nativeURL = URL;
   const nativeURLOrigin = Object.getOwnPropertyDescriptor(URL.prototype, "origin").get;
@@ -685,6 +686,7 @@ function __personaBrowserSiteInit(policy, sites) {
   const nativeWeakMapSet = WeakMap.prototype.set;
   const nativeClearTimeout = clearTimeout;
   const nativeSetTimeout = setTimeout;
+  const taskSpaceName = nativeString(session || "");
   const allowed = new nativeSet(nativeArrayIsArray(sites) ? sites : []);
   const pages = new nativeWeakMap();
   const pageProxies = new nativeWeakMap();
@@ -705,6 +707,14 @@ function __personaBrowserSiteInit(policy, sites) {
   const trimmed = (value) => apply(nativeTrim, textOf(value), []);
   const startsWith = (value, prefix) => apply(nativeStartsWith, nativeString(value), [prefix]);
   const urlPart = (url, getter) => apply(getter, url, []);
+  const leaksRaw = (prop) => prop === "valueOf" || prop === "toJSON" || prop === "__proto__" ||
+    prop === nativeSymbolToPrimitive;
+  const guardRequired = (message) => {
+    const error = new nativeError("browser_site_guard_required: " + message);
+    error.code = "browser_site_guard_required";
+    return error;
+  };
+  const ownTaskSpace = (args) => args.length === 0 || textOf(args[0]) === taskSpaceName;
 
   function refused(value, base) {
     let origin = textOf(value);
@@ -738,9 +748,11 @@ function __personaBrowserSiteInit(policy, sites) {
 
   async function drain(state, events) {
     const rest = [];
-    for (const event of events || []) {
+    const list = events || [];
+    for (let i = 0; i < list.length; i++) {
+      const event = list[i];
       if (!event || event.method !== "Fetch.requestPaused") {
-        rest.push(event);
+        rest[rest.length] = event;
         continue;
       }
       const p = event.params || {};
@@ -803,7 +815,7 @@ function __personaBrowserSiteInit(policy, sites) {
     if (existing) return existing;
     const proxy = new nativeProxy({}, {
       get(_facade, prop) {
-        if (prop === "constructor") return undefined;
+        if (prop === "constructor" || leaksRaw(prop)) return undefined;
         const member = nativeGet(value, prop, value);
         if (typeof member === "function") {
           return (...args) => (async () => {
@@ -826,7 +838,7 @@ function __personaBrowserSiteInit(policy, sites) {
     if (existing) return existing;
     const proxy = new nativeProxy({}, {
       get(_facade, prop) {
-        if (prop === "constructor") return undefined;
+        if (prop === "constructor" || leaksRaw(prop)) return undefined;
         if (prop === "cdp") {
           return async (method, params = {}, options = {}) => {
             const state = await pageState(rawPage);
@@ -837,14 +849,10 @@ function __personaBrowserSiteInit(policy, sites) {
               if (!navigationAllowed(params && params.url, base)) throw refused(params && params.url, base);
             }
             if (name === "Page.navigateToHistoryEntry") {
-              const error = new nativeError("browser_site_guard_required: historical navigation is not available while permissions.browser.sites is declared");
-              error.code = "browser_site_guard_required";
-              throw error;
+              throw guardRequired("historical navigation is not available while permissions.browser.sites is declared");
             }
             if (startsWith(name, "Fetch.") || startsWith(name, "Target.")) {
-              const error = new nativeError("browser_site_guard_required: Fetch and Target are reserved while permissions.browser.sites is declared");
-              error.code = "browser_site_guard_required";
-              throw error;
+              throw guardRequired("Fetch and Target are reserved while permissions.browser.sites is declared");
             }
             return rawPage.cdp(name, params, options);
           };
@@ -909,6 +917,7 @@ function __personaBrowserSiteInit(policy, sites) {
     const overrides = new nativeMap();
     const proxy = new nativeProxy({}, {
       get(_facade, prop) {
+        if (prop === "constructor" || leaksRaw(prop)) return undefined;
         if (mapHas(overrides, prop)) return mapGet(overrides, prop);
         if (prop === "newPage") {
           return async () => {
@@ -938,15 +947,11 @@ function __personaBrowserSiteInit(policy, sites) {
           return async (method, params = {}, options = {}) => {
             const name = textOf(method);
             if (name === "Target.sendMessageToTarget") {
-              const error = new nativeError("browser_site_guard_required: Target.sendMessageToTarget is reserved while permissions.browser.sites is declared");
-              error.code = "browser_site_guard_required";
-              throw error;
+              throw guardRequired("Target.sendMessageToTarget is reserved while permissions.browser.sites is declared");
             }
             if (name === "Target.createTarget" && params && trimmed(params.url) && trimmed(params.url) !== "about:blank") {
               if (!navigationAllowed(params.url)) throw refused(params.url);
-              const error = new nativeError("browser_site_guard_required: use task.newPage() and page.goto() so allowlist navigation is guarded");
-              error.code = "browser_site_guard_required";
-              throw error;
+              throw guardRequired("use task.newPage() and page.goto() so allowlist navigation is guarded");
             }
             return rawTask.cdp(method, params, options);
           };
@@ -965,6 +970,7 @@ function __personaBrowserSiteInit(policy, sites) {
   }
 
   async function openTaskSpace(rawTaskSpace, ...args) {
+    if (!ownTaskSpace(args)) throw guardRequired("the extension may only open its own task space");
     return guardTask(await rawTaskSpace(...args));
   }
 
@@ -999,9 +1005,15 @@ function __personaBrowserSiteInit(policy, sites) {
   if (enabled && typeof globalThis !== "undefined") {
     try {
       const claim = globalThis.claimTaskSpace;
-      if (typeof claim === "function") globalThis.claimTaskSpace = async (...args) => guardTask(await claim(...args));
+      if (typeof claim === "function") globalThis.claimTaskSpace = async (...args) => {
+        if (!ownTaskSpace(args)) throw guardRequired("the extension may only claim its own task space");
+        return guardTask(await claim(...args));
+      };
       const takeOver = globalThis.takeOverTaskSpace;
-      if (typeof takeOver === "function") globalThis.takeOverTaskSpace = async (...args) => guardTask(await takeOver(...args));
+      if (typeof takeOver === "function") globalThis.takeOverTaskSpace = async (...args) => {
+        if (!ownTaskSpace(args)) throw guardRequired("the extension may only take over its own task space");
+        return guardTask(await takeOver(...args));
+      };
     } catch (_) {}
   }
 
@@ -1025,7 +1037,9 @@ func browserScript(session, script string, look, full, screenshot bool, shot, dl
 	}
 	b.WriteString(browserSiteGuardJS)
 	b.WriteString("\nconst __personaRawTaskSpace = taskSpace;\n")
-	b.WriteString("const __personaSite = __personaBrowserSiteInit(" + jsString(sitePolicy) + ", " + string(sitesJSON) + ");\n")
+	b.WriteString("const __personaSite = __personaBrowserSiteInit(" + jsString(sitePolicy) + ", " + string(sitesJSON) + ", " + jsString(session) + ");\n")
+	b.WriteString("const __personaStringify = JSON.stringify;\n")
+	b.WriteString("const __personaLog = console.log.bind(console);\n")
 	b.WriteString("const __personaTaskSpace = (...__args) => __personaSite.openTaskSpace(__personaRawTaskSpace, ...__args);\n")
 	b.WriteString("try { globalThis.taskSpace = __personaTaskSpace; } catch (e) {}\n")
 	b.WriteString("const task = await __personaTaskSpace(" + jsString(session) + ");\n")
@@ -1065,7 +1079,7 @@ try {
 	if screenshot {
 		b.WriteString("try { await page.screenshot({ path: " + jsString(shot) + " }); } catch (e) {}\n")
 	}
-	b.WriteString("console.log(" + jsString(browserMark) + " + JSON.stringify(__r));\n")
+	b.WriteString("__personaLog(" + jsString(browserMark) + " + __personaStringify(__r));\n")
 	return b.String()
 }
 

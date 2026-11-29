@@ -161,11 +161,10 @@ func TestExtensionBrowserSitesReachTheNode(t *testing.T) {
 
 	cdp := &fakeCDPBackend{}
 	h.RegisterBrowserBackend(cdp)
-	if _, err := granted.Handle(context.Background(), "browser.run", json.RawMessage(`{"machine_id":"cdp-box","backend":"cdp","slot":"club","script":"return 1"}`)); err != nil {
-		t.Fatal(err)
-	}
-	if cdp.gotPolicy.Legacy || strings.Join(cdp.gotPolicy.Sites, ",") != "https://claude.ai,https://github.com" {
-		t.Fatalf("policy = %+v", cdp.gotPolicy)
+	_, err := granted.Handle(context.Background(), "browser.run", json.RawMessage(`{"machine_id":"cdp-box","backend":"cdp","slot":"club","script":"return 1"}`))
+	var coded *rpc.Error
+	if !errors.As(err, &coded) || coded.Code != extension.CodeBrowserSiteGuardUnavailable || cdp.gotExtID != "" {
+		t.Fatalf("declared sites on an unguarded backend = %v, backend called=%q", err, cdp.gotExtID)
 	}
 
 	mac, seen := egoMac(t, h, "mac")
@@ -191,8 +190,7 @@ func TestExtensionBrowserSitesReachTheNode(t *testing.T) {
 	}
 
 	mac.info.Capabilities = nil
-	_, err := granted.Handle(context.Background(), "browser.run", json.RawMessage(`{"machine_id":"mac","slot":"club","script":"return 1"}`))
-	var coded *rpc.Error
+	_, err = granted.Handle(context.Background(), "browser.run", json.RawMessage(`{"machine_id":"mac","slot":"club","script":"return 1"}`))
 	if !errors.As(err, &coded) || coded.Code != extension.CodeBrowserSiteGuardUnavailable {
 		t.Fatalf("old node = %v, want browser_site_guard_unavailable", err)
 	}

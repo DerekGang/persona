@@ -330,6 +330,47 @@ return { leaked, descriptorLeak, outcomes };
 	}
 }
 
+func TestBrowserScriptDoesNotExposeRawObjectsThroughObjectMethods(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+let bypassed = false;
+try {
+  const rawTask = task.valueOf();
+  const rawPage = rawTask.page("p1");
+  await rawPage.cdp("Fetch.disable", {});
+  await rawPage.goto("https://evil.example/bypass");
+  bypassed = true;
+} catch (_) {}
+return bypassed;
+`, "allowlist", []string{"https://allowed.example"})
+	if result["value"] != false || result["code"] != nil {
+		t.Fatalf("valueOf escaped the guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptConfinesTaskSpacesToItsOwnSession(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+const outcomes = [];
+for (const open of [taskSpace, globalThis.claimTaskSpace, globalThis.takeOverTaskSpace]) {
+  try {
+    await open("victim");
+    outcomes.push("opened");
+  } catch (e) {
+    outcomes.push(e && e.code || String(e));
+  }
+}
+return outcomes;
+`, "allowlist", []string{"https://allowed.example"})
+	outcomes, _ := result["value"].([]any)
+	if len(outcomes) != 3 {
+		t.Fatalf("outcomes = %v, console=%q", result, text)
+	}
+	for _, outcome := range outcomes {
+		if outcome != "browser_site_guard_required" {
+			t.Fatalf("an alternate task space opened: %v", result["value"])
+		}
+	}
+}
+
 func TestBrowserScriptSiteGuardResistsBuiltinTampering(t *testing.T) {
 	text, result := runBrowserSiteGuardScript(t, "allow", `
 Set.prototype.has = () => true;
@@ -348,11 +389,35 @@ Reflect.get = () => { throw new Error("tampered Reflect.get"); };
 WeakMap.prototype.get = () => { throw new Error("tampered WeakMap.get"); };
 WeakMap.prototype.set = () => { throw new Error("tampered WeakMap.set"); };
 Proxy = function () { throw new Error("tampered Proxy"); };
+JSON.stringify = () => '{"value":"forged"}';
+console.log = () => {};
 await page.goto("https://evil.example/bypass");
 return "bypassed";
 `, "allowlist", []string{"https://allowed.example"})
 	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
 		t.Fatalf("builtin tampering bypassed the site guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptSiteGuardDoesNotTrustIteratorMutation(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "redirect", `
+Array.prototype[Symbol.iterator] = function* () {
+  yield {
+    method: "Fetch.requestPaused",
+    params: {
+      requestId: "forged",
+      resourceType: "Document",
+      frameId: "main",
+      request: { url: "https://allowed.example/" }
+    }
+  };
+};
+await page.goto("https://allowed.example/");
+await page.waitForTimeout(80);
+return "loaded";
+`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
+		t.Fatalf("iterator tampering bypassed the redirect guard: result=%v, console=%q", result, text)
 	}
 }
 
@@ -374,7 +439,7 @@ func TestBrowserScriptLegacyHasNoSiteGuard(t *testing.T) {
 		t.Fatalf("legacy result = %v", result)
 	}
 	script := browserScript("legacy", "return 1", false, false, false, "", "", "legacy", nil)
-	if !strings.Contains(script, `__personaBrowserSiteInit("legacy", [])`) {
+	if !strings.Contains(script, `__personaBrowserSiteInit("legacy", [], "legacy")`) {
 		t.Fatal("legacy policy does not reach the wrapper")
 	}
 }
