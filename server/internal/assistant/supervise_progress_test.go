@@ -525,7 +525,7 @@ func TestNoProgressReachesTheSupervisor(t *testing.T) {
 func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
 	s, f, first := newSupervisedService(t)
 	ctx := context.Background()
-	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	base := time.Now().UTC().Truncate(time.Second)
 	firstPR := "https://github.com/o/r/pull/1"
 
 	s.todos.mu.Lock()
@@ -549,14 +549,30 @@ func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
 	s.todos.todos[first.ID].DoneAt = &closed
 	s.todos.todos[second.ID].DoneAt = nil
 	s.todos.mu.Unlock()
+	s.progress.mu.Lock()
+	before := s.progress.m[[2]string{"box", "s1"}]
+	if before == nil {
+		s.progress.mu.Unlock()
+		t.Fatal("the first supervision pass did not create the session watch")
+	}
+	beforeLastCall, beforeCalls := before.lastCall, before.calls
+	s.progress.mu.Unlock()
 
 	// This is a new ActivityAt for the second task. Its neutral read must not inherit the first task's post-PR state.
-	f.setSessions("box", spinning(base, 1, transcript.Activity("Bash", json.RawMessage(`{"command":"rg first-read"}`))))
+	next := spinning(base, 1, transcript.Activity("Bash", json.RawMessage(`{"command":"rg first-read"}`)))
+	f.setSessions("box", next)
+	s.SessionsChanged(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{next}})
+	s.progress.mu.Lock()
+	afterEvent := s.progress.m[[2]string{"box", "s1"}]
+	s.progress.mu.Unlock()
+	if afterEvent == nil || !afterEvent.lastCall.Equal(beforeLastCall) {
+		t.Fatalf("SessionsChanged advanced the task's ActivityAt before binding: before=%v after=%v", beforeLastCall, afterEvent.lastCall)
+	}
 	s.superviseWatch(ctx, base.Add(time.Minute))
 	s.progress.mu.Lock()
 	w := s.progress.m[[2]string{"box", "s1"}]
 	s.progress.mu.Unlock()
-	if w == nil || w.calls != 1 || w.waits != 1 {
+	if w == nil || w.calls != beforeCalls {
 		t.Fatalf("prepare pass classified the second task's neutral read under the first task: %+v", w)
 	}
 

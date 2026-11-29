@@ -407,6 +407,8 @@ func (s *Service) progressReported(machine, session string, evidence, step int, 
 }
 
 // progressSessions forgets the watches of machine's sessions the list no longer has, and of any not seen for long.
+// It deliberately does not observe activity: a session list has no task context, and a session-level post-PR flag
+// must not classify a new ActivityAt before the supervision prepare pass can bind it to a task.
 func (s *Service) progressSessions(d DeviceSessions, now time.Time) {
 	listed := make(map[string]bool, len(d.Sessions))
 	for _, c := range d.Sessions {
@@ -419,13 +421,12 @@ func (s *Service) progressSessions(d DeviceSessions, now time.Time) {
 			delete(b.m, k)
 		}
 	}
-	b.mu.Unlock()
 	for _, c := range d.Sessions {
-		if c.State == proto.StateWorking {
-			c.MachineID = cmp.Or(c.MachineID, d.MachineID)
-			s.observeProgress(c, now)
+		if w := b.m[[2]string{d.MachineID, c.SessionID}]; w != nil {
+			w.seen = now
 		}
 	}
+	b.mu.Unlock()
 }
 
 // noProgressKey names a stretch: the session and when it began.
