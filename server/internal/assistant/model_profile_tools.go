@@ -208,8 +208,13 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 	if tier == "" {
 		return nil
 	}
+	launcher, _ := params["launcher"].(string)
+	model, _ := params["model"].(string)
+	effort, _ := params["effort"].(string)
+	speed, _ := params["speed"].(string)
+	mode, _ := params["permission_mode"].(string)
 	slot := tierStartOf(ctx)
-	facts := tierFacts{}
+	facts := tierFacts{Launcher: launcher, Model: model}
 	if slot != nil {
 		facts.Machine, facts.Keep = slot.machine, slot.keep
 	}
@@ -217,13 +222,14 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 	if err != nil {
 		return err
 	}
+	if pick.Bypass {
+		return nil
+	}
 	t := pick.Tier
-	launcher, _ := params["launcher"].(string)
-	model, _ := params["model"].(string)
-	effort, _ := params["effort"].(string)
-	speed, _ := params["speed"].(string)
-	mode, _ := params["permission_mode"].(string)
 	if layTier(t, &launcher, &model, &effort) {
+		if facts.Model != "" {
+			model = t.Model // an accepted alias uses the launcher's resolved spelling
+		}
 		if speed == "" && (model == "" || model == t.Model) {
 			speed = t.Speed
 		}

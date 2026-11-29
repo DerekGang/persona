@@ -112,6 +112,14 @@ func (s *Service) keepTierCandidate(ctx context.Context, p *ModelProfile, machin
 		if ok, _, _ := s.availabilityOn(machine).check(ctx, c.Launcher); !ok {
 			return false
 		}
+		if c.Model != "" {
+			resolved, offered := s.resolveLauncherModel(ctx, machine, c.Launcher, c.Model)
+			if !offered {
+				return false
+			}
+			c.Model = resolved
+			list[i] = c
+		}
 	}
 	now := time.Now()
 	facts := keepFacts{ReworkRounds: keep.Rework, FailStreak: keep.Prev.Failed,
@@ -125,7 +133,13 @@ func (s *Service) keepTierCandidate(ctx context.Context, p *ModelProfile, machin
 		}
 		return true
 	}
-	s.chooseTierCandidate(ctx, machine, pick, list, i)
+	if !s.chooseTierCandidate(ctx, machine, pick, list, i) {
+		pick.Candidate, pick.Reason = i, dispatchKept
+		pick.Args = args
+		pick.Args["from"] = i
+		pick.Args["no_alternative"] = true
+		return true
+	}
 	args["from"] = i
 	pick.Reason, pick.Args = dispatchSwitched, args
 	return true
