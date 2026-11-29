@@ -305,6 +305,21 @@ func (s *Service) observeProgress(c proto.Session, now time.Time) {
 	w.observe(c, now)
 }
 
+// observeProgressForTask binds the task's post-PR context before observing its session's new activity. The
+// supervision prepare pass must use this, not observeProgress, when the same session may be shared by more than one
+// task.
+func (s *Service) observeProgressForTask(t Todo, c proto.Session, now time.Time) {
+	if c.SessionID == "" || c.Assistant {
+		return
+	}
+	b := &s.progress
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
+	bindPostPR(w, t)
+	w.observe(c, now)
+}
+
 // observe is observeProgress for a watch whose caller already holds progressBook.mu.
 func (w *spinWatch) observe(c proto.Session, now time.Time) {
 	if p := c.Plan; p != nil {

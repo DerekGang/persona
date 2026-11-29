@@ -520,6 +520,71 @@ func TestNoProgressReachesTheSupervisor(t *testing.T) {
 	}
 }
 
+// The production prepare pass must bind the task before it observes a new activity. A closed task's post-PR state
+// must not classify the next task's neutral read, and a dry-run create must still leave the ordinary window at 30m.
+func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
+	s, f, first := newSupervisedService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	firstPR := "https://github.com/o/r/pull/1"
+
+	s.todos.mu.Lock()
+	s.todos.todos[first.ID].PRURL = firstPR
+	s.todos.todos[first.ID].PRStatus = &TodoPRStatus{URL: firstPR, State: "open"}
+	s.todos.todos[first.ID].Supervision.ExpectMinutes = 10
+	second := Todo{
+		ID: "second", Title: "second", Origin: "conv1", CreatedAt: base, UpdatedAt: base,
+		Agents:      slices.Clone(s.todos.todos[first.ID].Agents),
+		Supervision: &Supervision{Supervisor: "conv1", ExpectMinutes: 10},
+	}
+	closed := base
+	second.DoneAt = &closed
+	s.todos.todos[second.ID] = &second
+	s.todos.mu.Unlock()
+
+	// The first task is observed with its open PR, then closed as the second task begins on the same agent session.
+	f.setSessions("box", spinning(base, 0, pollActivity(0)))
+	s.superviseWatch(ctx, base)
+	s.todos.mu.Lock()
+	s.todos.todos[first.ID].DoneAt = &closed
+	s.todos.todos[second.ID].DoneAt = nil
+	s.todos.mu.Unlock()
+
+	// This is a new ActivityAt for the second task. Its neutral read must not inherit the first task's post-PR state.
+	f.setSessions("box", spinning(base, 1, transcript.Activity("Bash", json.RawMessage(`{"command":"rg first-read"}`))))
+	s.superviseWatch(ctx, base.Add(time.Minute))
+	s.progress.mu.Lock()
+	w := s.progress.m[[2]string{"box", "s1"}]
+	s.progress.mu.Unlock()
+	if w == nil || w.calls != 1 || w.waits != 1 {
+		t.Fatalf("prepare pass classified the second task's neutral read under the first task: %+v", w)
+	}
+
+	for i := 2; i <= 24; i++ {
+		f.setSessions("box", spinning(base, i, pollActivity(i)))
+		s.superviseWatch(ctx, base.Add(time.Duration(i)*time.Minute))
+	}
+	f.setSessions("box", spinning(base, 25, transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr create --dry-run"}`))))
+	s.superviseWatch(ctx, base.Add(25*time.Minute))
+	f.setSessions("box", spinning(base, 30, pollActivity(30)))
+	s.superviseWatch(ctx, base.Add(30*time.Minute))
+
+	var got superviseSignal
+	s.supervise.mu.Lock()
+	for _, g := range s.supervise.pending {
+		if g.Todo == second.ID && g.Kind == sigNoProgress {
+			got = g
+		}
+	}
+	s.supervise.mu.Unlock()
+	if got.Kind == "" {
+		t.Fatal("the second task did not raise no_progress after the dry-run")
+	}
+	if got.Minutes != 30 {
+		t.Fatalf("dry-run reset the second task's ordinary window: %+v", got)
+	}
+}
+
 // The messages say what the hub saw: how long, how many calls, how many were waits, and what it kept doing.
 func TestNoProgressRendered(t *testing.T) {
 	e := prompts.SuperviseEntry{ID: "todo_1", Title: "等发版", Kind: sigNoProgress, Minutes: 45, Calls: 24, Waits: 23, Detail: "在等 CI; 在等待"}
