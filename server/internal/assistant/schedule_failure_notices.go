@@ -80,11 +80,19 @@ type failureNoticeSequence struct {
 	UpdatedAt   time.Time              `json:"updated_at,omitempty"`
 }
 
+// failureNoticeOrigin is the task's source conversation at dispatch time. runTask may clear or replace the task's
+// destination before a failure settles, so this snapshot travels with the run instead.
+type failureNoticeOrigin struct {
+	MachineID string
+	SessionID string
+}
+
 type failureNoticeOutcome struct {
 	Run             ScheduleRun `json:"run"`
 	Of              time.Time   `json:"of,omitempty"` // run-start order; empty: Run.At, else RegisteredAt
 	RegisteredAt    time.Time   `json:"registered_at,omitempty"`
 	Space           string      `json:"space,omitempty"`
+	OriginMachineID string      `json:"origin_machine_id,omitempty"`
 	OriginSessionID string      `json:"origin_session_id,omitempty"` // the task's conversation, not the run's own
 	Ready           bool        `json:"ready,omitempty"`
 	Status          string      `json:"status,omitempty"` // failed / ok / abandoned / neutral
@@ -103,7 +111,8 @@ type failureNoticePending struct {
 	Raw             string      `json:"raw,omitempty"`
 	Run             ScheduleRun `json:"run"`
 	Space           string      `json:"space,omitempty"`
-	OriginSessionID string      `json:"origin_session_id,omitempty"` // retained across retries and coalescing
+	OriginMachineID string      `json:"origin_machine_id,omitempty"` // retained across retries, restarts and coalescing
+	OriginSessionID string      `json:"origin_session_id,omitempty"`
 	Attempts        int         `json:"attempts,omitempty"`
 	NextAt          time.Time   `json:"next_at,omitempty"`
 	CreatedAt       time.Time   `json:"created_at,omitempty"`
@@ -136,6 +145,13 @@ func failureNoticeTracked(t Task, run ScheduleRun) bool {
 	return t.Repeat != repeatOnce && !run.Manual && !t.Facts && !t.Report && t.PageID == "" && !run.DeliveryUnknown
 }
 
+func failureNoticeOriginFor(t Task, run ScheduleRun) failureNoticeOrigin {
+	if run.noticeOriginSet {
+		return run.noticeOrigin
+	}
+	return failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+}
+
 // registerFailureNoticeRun records that a watched run exists, before its watcher can settle. It is idempotent.
 func (s *Service) registerFailureNoticeRun(t Task, run ScheduleRun) {
 	if !failureNoticeTracked(t, run) || run.ID == "" {
@@ -153,6 +169,7 @@ func (s *Service) registerFailureNoticeRun(t Task, run ScheduleRun) {
 	b.init()
 	changed := b.pruneLocked(now)
 	key := failureNoticeKey(t)
+	origin := failureNoticeOriginFor(t, run)
 	outcomes := b.Outcomes[key]
 	if !slices.ContainsFunc(outcomes, func(o failureNoticeOutcome) bool { return o.Run.ID == run.ID }) {
 		of := run.of
@@ -160,7 +177,8 @@ func (s *Service) registerFailureNoticeRun(t Task, run ScheduleRun) {
 			of = run.At
 		}
 		outcomes = append(outcomes, failureNoticeOutcome{
-			Run: run, Of: of, RegisteredAt: now, Space: t.Space, OriginSessionID: t.SessionID,
+			Run: run, Of: of, RegisteredAt: now, Space: t.Space,
+			OriginMachineID: origin.MachineID, OriginSessionID: origin.SessionID,
 		})
 		b.Outcomes[key] = outcomes
 		b.sortOutcomesLocked(key)
@@ -208,6 +226,7 @@ func (s *Service) settleFailureNoticeOutcome(ctx context.Context, t Task, run Sc
 	b.init()
 	changed := b.pruneLocked(now)
 	key := failureNoticeKey(t)
+	origin := failureNoticeOriginFor(t, run)
 	alreadySettled := false
 	if _, ok := b.Settled[run.ID]; ok {
 		alreadySettled = true
@@ -221,17 +240,27 @@ func (s *Service) settleFailureNoticeOutcome(ctx context.Context, t Task, run Sc
 				of = run.At
 			}
 			outcomes = append(outcomes, failureNoticeOutcome{
-				Run: run, Of: of, RegisteredAt: now, Space: t.Space, OriginSessionID: t.SessionID,
+				Run: run, Of: of, RegisteredAt: now, Space: t.Space,
+				OriginMachineID: origin.MachineID, OriginSessionID: origin.SessionID,
 			})
 			i = len(outcomes) - 1
 		}
 		o := &outcomes[i]
+		before := *o
 		o.Run = run
 		o.Space = t.Space
-		o.OriginSessionID = t.SessionID
+		if o.OriginMachineID == "" {
+			o.OriginMachineID = origin.MachineID
+		}
+		if o.OriginSessionID == "" {
+			o.OriginSessionID = origin.SessionID
+		}
 		o.Status, o.Error, o.Covered, o.Ready = status, errText, covered, true
 		if o.RegisteredAt.IsZero() {
 			o.RegisteredAt = now
+		}
+		if *o != before {
+			changed = true
 		}
 		b.Outcomes[key] = outcomes
 		b.sortOutcomesLocked(key)
@@ -288,8 +317,9 @@ func (s *Service) deliverFailureNotice(ctx context.Context, p failureNoticePendi
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	t := Task{
-		ID: p.Run.RefID, Title: p.Run.Title, SessionID: cmp.Or(p.OriginSessionID, p.Run.SessionID),
-		MachineID: p.Run.MachineID, Space: p.Space,
+		ID: p.Run.RefID, Title: p.Run.Title,
+		MachineID: cmp.Or(p.OriginMachineID, p.Run.MachineID),
+		SessionID: cmp.Or(p.OriginSessionID, p.Run.SessionID), Space: p.Space,
 	}
 	var m *Device
 	if p.Run.MachineID != "" {
@@ -488,6 +518,7 @@ func (b *failureNoticeBook) applyFailureLocked(key string, o failureNoticeOutcom
 		pending.Fingerprint, pending.PrevCount, pending.Total = fp, prevCount, seq.Total
 		pending.Raw = raw
 		pending.Run = o.Run
+		pending.OriginMachineID = o.OriginMachineID
 		pending.OriginSessionID = o.OriginSessionID
 		return true
 	}
@@ -496,7 +527,8 @@ func (b *failureNoticeBook) applyFailureLocked(key string, o failureNoticeOutcom
 	}
 	seq.Pending = append(seq.Pending, failureNoticePending{
 		ID: "fnt_" + randomHex(8), Kind: failureNoticeFailure, Fingerprint: fp, PrevCount: prevCount,
-		Total: seq.Total, Raw: raw, Run: o.Run, Space: o.Space, OriginSessionID: o.OriginSessionID,
+		Total: seq.Total, Raw: raw, Run: o.Run, Space: o.Space,
+		OriginMachineID: o.OriginMachineID, OriginSessionID: o.OriginSessionID,
 		NextAt: now, CreatedAt: now,
 	})
 	return true
@@ -513,7 +545,7 @@ func (b *failureNoticeBook) applySuccessLocked(key string, o failureNoticeOutcom
 	if seq.Alerted {
 		seq.Pending = append(seq.Pending, failureNoticePending{
 			ID: "fnt_" + randomHex(8), Kind: failureNoticeRecovery, Count: total, Run: o.Run,
-			OriginSessionID: o.OriginSessionID, NextAt: now, CreatedAt: now,
+			OriginMachineID: o.OriginMachineID, OriginSessionID: o.OriginSessionID, NextAt: now, CreatedAt: now,
 		})
 	}
 	seq.Fingerprint, seq.Count, seq.Total, seq.Alerted = "", 0, 0, false

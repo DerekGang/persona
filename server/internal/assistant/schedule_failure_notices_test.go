@@ -92,6 +92,223 @@ func TestFailureAndRecoveryNoticesUseTheTaskOriginSession(t *testing.T) {
 	}
 }
 
+func TestFailureAndRecoveryNoticesUseTheTaskOriginMachine(t *testing.T) {
+	s, _ := newQuietService(t)
+	putTodo(s, Todo{
+		ID: "todo-origin", Title: "Patrol", Origin: "origin-session",
+		Agents:      []TodoAgent{{MachineID: "source-box", SessionID: "origin-session"}},
+		Supervision: &Supervision{Supervisor: "supervisor"},
+	})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	task := failureNoticeTask()
+	task.MachineID, task.SessionID = "source-box", "origin-session"
+	run := failureNoticeRun(now, "API Error: 503")
+	run.MachineID, run.SessionID = "run-box", "run-session"
+	s.settleFailureNoticeFailure(ctx, task, run, run.Error, false)
+	if !hasRelayFrom(s, "supervisor", cardScheduleFailed, "Patrol") {
+		t.Fatalf("the failure used the run machine instead of the origin machine: supervisor=%+v main=%+v",
+			laterFor(s, "supervisor"), laterFor(s, "conv1"))
+	}
+	if hasRelayFrom(s, "conv1", cardScheduleFailed, "Patrol") {
+		t.Fatalf("the failure fell back to main: %+v", laterFor(s, "conv1"))
+	}
+
+	success := successNoticeRun(now.Add(time.Minute))
+	success.MachineID, success.SessionID = "run-box", "run-session"
+	s.settleFailureNoticeSuccess(ctx, task, success)
+	if !hasRelayFrom(s, "supervisor", cardScheduleRecovered, "Patrol") {
+		t.Fatalf("the recovery used the run machine instead of the origin machine: supervisor=%+v main=%+v",
+			laterFor(s, "supervisor"), laterFor(s, "conv1"))
+	}
+	if hasRelayFrom(s, "conv1", cardScheduleRecovered, "Patrol") {
+		t.Fatalf("the recovery fell back to main: %+v", laterFor(s, "conv1"))
+	}
+}
+
+func TestRunTaskFailureNoticeKeepsOriginAcrossDispatchMutations(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		task  Task
+		extra []Task
+		cfg   func(*Settings)
+	}{
+		{
+			name: "fresh run",
+			task: Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: repeatInterval, EveryMinutes: 30,
+				Enabled: true, MachineID: "source-box", SessionID: "origin-session", FreshEachRun: true, Space: "missing-space"},
+		},
+		{
+			name: "quiet conversation",
+			task: Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: repeatInterval, EveryMinutes: 30,
+				Enabled: true, MachineID: "source-box", SessionID: "origin-session", Space: "missing-space"},
+			extra: []Task{{ID: "quiet", Title: "Quiet", Prompt: "go", Repeat: repeatInterval, EveryMinutes: 30,
+				Enabled: true, Push: pushAsked, RunSessionID: "origin-session"}},
+		},
+		{
+			name: "pre-dispatch with an unmutated source",
+			task: Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: repeatInterval, EveryMinutes: 30,
+				Enabled: true, MachineID: "source-box", SessionID: "origin-session", Space: "missing-space"},
+		},
+		{
+			name: "former main handover",
+			task: Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: repeatInterval, EveryMinutes: 30,
+				Enabled: true, MachineID: "source-box", SessionID: "origin-session", Space: "missing-space"},
+			cfg: func(v *Settings) {
+				v.Former = []FormerMain{{SessionID: "origin-session"}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newQuietService(t)
+			setSettings(t, s, func(v *Settings) {
+				v.Main = "wrong-main"
+				if tc.cfg != nil {
+					tc.cfg(v)
+				}
+			})
+			putTodo(s, Todo{
+				ID: "todo-origin", Title: "Patrol", Origin: "origin-session",
+				Agents:      []TodoAgent{{MachineID: "source-box", SessionID: "origin-session"}},
+				Supervision: &Supervision{Supervisor: "supervisor"},
+			})
+			tasks := append([]Task{tc.task}, tc.extra...)
+			setTasks(s, tasks...)
+			task, _ := taskByID(s, "p")
+			now := time.Now()
+			if _, err := s.runTask(task, now, now, false, false); err == nil {
+				t.Fatal("the configured failure reported success")
+			}
+			if !hasRelayFrom(s, "supervisor", cardScheduleFailed, "Patrol") {
+				t.Fatalf("the failure lost the origin after %s: supervisor=%+v wrong-main=%+v",
+					tc.name, laterFor(s, "supervisor"), laterFor(s, "wrong-main"))
+			}
+			if hasRelayFrom(s, "wrong-main", cardScheduleFailed, "Patrol") {
+				t.Fatalf("the failure fell back to main after %s: %+v", tc.name, laterFor(s, "wrong-main"))
+			}
+		})
+	}
+}
+
+func TestFailureNoticePendingKeepsOriginAcrossCoalescingAndRestart(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setLocale(string(i18n.En))
+	st := &memStore{}
+	s := newServiceOn(t, f, st)
+	setSettings(t, s, func(v *Settings) { v.Main = "" })
+	now := time.Now().UTC()
+	s.failureNoticeNow = func() time.Time { return now }
+	task := failureNoticeTask()
+	task.MachineID, task.SessionID = "source-box", "origin-session"
+	run := failureNoticeRun(now, "API Error: 503")
+	run.MachineID, run.SessionID = "run-box", "run-session"
+	f.failNotify = 1
+	s.settleFailureNoticeFailure(t.Context(), task, run, run.Error, false)
+	if p := f.pushed(); len(p) != 0 {
+		t.Fatalf("the first delivery unexpectedly succeeded: %+v", p)
+	}
+
+	second := failureNoticeRun(now.Add(time.Minute), "API Error: 503 request_id=second")
+	second.MachineID, second.SessionID = "run-box", "run-session"
+	s.settleFailureNoticeFailure(t.Context(), task, second, second.Error, false)
+	if p := f.pushed(); len(p) != 0 {
+		t.Fatalf("the coalesced retry delivered before its backoff: %+v", p)
+	}
+
+	restarted := newServiceOn(t, f, st)
+	putTodo(restarted, Todo{
+		ID: "todo-origin", Title: "Patrol", Origin: "origin-session",
+		Agents:      []TodoAgent{{MachineID: "source-box", SessionID: "origin-session"}},
+		Supervision: &Supervision{Supervisor: "supervisor"},
+	})
+	setSettings(t, restarted, func(v *Settings) { v.Main = "wrong-main" })
+	restarted.sweepFailureNotices(t.Context(), now.Add(failureNoticeMaxDelay))
+	if !hasRelayFrom(restarted, "supervisor", cardScheduleFailed, "Patrol") {
+		t.Fatalf("the restarted pending notice lost the origin machine: supervisor=%+v wrong-main=%+v",
+			laterFor(restarted, "supervisor"), laterFor(restarted, "wrong-main"))
+	}
+	if hasRelayFrom(restarted, "wrong-main", cardScheduleFailed, "Patrol") {
+		t.Fatalf("the restarted pending notice fell back to main: %+v", laterFor(restarted, "wrong-main"))
+	}
+}
+
+func TestFailureNoticeHeldOutcomeSurvivesRestart(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setLocale(string(i18n.En))
+	st := &memStore{}
+	s := newServiceOn(t, f, st)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	task := failureNoticeTask()
+	task.MachineID, task.SessionID = "source-box", "origin-session"
+
+	earlier := failureNoticeRun(now.Add(-time.Minute), "API Error: 503 earlier")
+	earlier.MachineID, earlier.SessionID = "run-box", "run-session"
+	s.registerFailureNoticeRun(task, earlier)
+
+	ready := failureNoticeRun(now, "API Error: 529 ready")
+	ready.MachineID, ready.SessionID = "run-box", "run-session"
+	s.settleFailureNoticeFailure(ctx, task, ready, ready.Error, false)
+
+	restarted := newServiceOn(t, f, st)
+	sc := restarted.loadSchedule(ctx)
+	var got failureNoticeOutcome
+	found := false
+	sc.mu.Lock()
+	for _, o := range sc.failureNotices.Outcomes[failureNoticeKey(task)] {
+		if o.Run.ID == ready.ID {
+			got, found = o, true
+			break
+		}
+	}
+	sc.mu.Unlock()
+	if !found || !got.Ready || got.Status != runFailed || got.Error != ready.Error ||
+		got.OriginMachineID != "source-box" || got.OriginSessionID != "origin-session" {
+		t.Fatalf("a held ready outcome was not persisted across restart: found=%v outcome=%+v", found, got)
+	}
+}
+
+func TestFailureNoticePendingBackoffHeldOutcomeSurvivesRestart(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setLocale(string(i18n.En))
+	st := &memStore{}
+	s := newServiceOn(t, f, st)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	s.failureNoticeNow = func() time.Time { return now }
+	task := failureNoticeTask()
+	task.MachineID, task.SessionID = "source-box", "origin-session"
+
+	first := failureNoticeRun(now, "API Error: 503 first")
+	first.MachineID, first.SessionID = "run-box", "run-session"
+	f.failNotify = 1
+	s.settleFailureNoticeFailure(ctx, task, first, first.Error, false)
+	if p := f.pushed(); len(p) != 0 {
+		t.Fatalf("the first delivery unexpectedly succeeded: %+v", p)
+	}
+
+	ready := failureNoticeRun(now.Add(time.Minute), "API Error: 529 changed")
+	ready.MachineID, ready.SessionID = "run-box", "run-session"
+	s.settleFailureNoticeFailure(ctx, task, ready, ready.Error, false)
+
+	restarted := newServiceOn(t, f, st)
+	sc := restarted.loadSchedule(ctx)
+	var got failureNoticeOutcome
+	found := false
+	sc.mu.Lock()
+	for _, o := range sc.failureNotices.Outcomes[failureNoticeKey(task)] {
+		if o.Run.ID == ready.ID {
+			got, found = o, true
+			break
+		}
+	}
+	sc.mu.Unlock()
+	if !found || !got.Ready || got.Status != runFailed || got.Error != ready.Error ||
+		got.OriginMachineID != "source-box" || got.OriginSessionID != "origin-session" {
+		t.Fatalf("a changed outcome held behind notice backoff was not persisted: found=%v outcome=%+v", found, got)
+	}
+}
+
 func TestFailureNoticesReportAChangedErrorWithCounts(t *testing.T) {
 	s, f := newFailureNoticeService(t)
 	ctx := context.Background()
