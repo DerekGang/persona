@@ -233,13 +233,15 @@ func TestClaudeDiscoveryRefreshesBeforeHidingTemporaryRoot(t *testing.T) {
 	n.setKnownClaudeDirsWithExplicit([]string{root}, &[]string{})
 	scans, live := 0, false
 	n.cdirs.scan = nil
-	n.cdirs.scanChecked = func() (map[int]procEnv, bool) {
+	scan := func() (map[int]procEnv, bool) {
 		scans++
 		if live {
 			return map[int]procEnv{4242: {ConfigDir: root}}, true
 		}
 		return nil, true
 	}
+	n.cdirs.scanChecked = scan
+	n.cdirs.scanCheckedFresh = scan
 	n.cdirs.scanned = time.Time{}
 	if !n.refreshClaudeDirs() {
 		t.Fatal("initial scan did not run")
@@ -271,6 +273,34 @@ func TestClaudeDiscoveryRefreshesBeforeHidingTemporaryRoot(t *testing.T) {
 	}
 	if ok, running := listed(); !ok || running != 1 {
 		t.Fatalf("settings list live root: present %v, running %d (scans %d)", ok, running, scans)
+	}
+}
+
+// Forced expiration must use the fresh scanner even though production installs the normal scanner in scanChecked.
+// The two results differ here: a stale normal scan would hide the root, while the fresh scan sees its live process.
+func TestClaudeDiscoveryForcedExpirationUsesFreshScanner(t *testing.T) {
+	n, _, tempRoot := temporaryClaudeDiscoveryNode(t)
+	root := claudeRoot(t, filepath.Join(tempRoot, "fresh"))
+	n.setKnownClaudeDirsWithExplicit([]string{root}, &[]string{})
+	n.cdirs.scan = nil
+	normalCalls, freshCalls := 0, 0
+	n.cdirs.scanChecked = func() (map[int]procEnv, bool) {
+		normalCalls++
+		return nil, true
+	}
+	n.cdirs.scanCheckedFresh = func() (map[int]procEnv, bool) {
+		freshCalls++
+		return map[int]procEnv{4242: {ConfigDir: root}}, true
+	}
+	n.cdirs.scanned = time.Time{}
+	if !n.refreshClaudeDirs() {
+		t.Fatal("initial scan did not run")
+	}
+	if got := n.discoverClaudeDirs(filepath.EvalSymlinks); !slices.Contains(got, root) {
+		t.Fatalf("forced scan hid a root the fresh scanner saw: %v", got)
+	}
+	if normalCalls != 1 || freshCalls != 1 {
+		t.Fatalf("normal/fresh scans = %d/%d, want 1/1", normalCalls, freshCalls)
 	}
 }
 

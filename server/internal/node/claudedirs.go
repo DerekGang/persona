@@ -34,22 +34,23 @@ import (
 const claudeScanEvery = 30 * time.Second
 
 type claudeDirs struct {
-	scanMu         sync.Mutex
-	mu             sync.Mutex
-	known          []string           // from the hub: configured and remembered
-	explicit       []string           // from the hub: configured, when it names the subset (node.configure claude_config_dirs)
-	explicitKnown  bool               // false for an older hub: its mixed known list cannot tell configured from remembered
-	blocked        []string           // from the hub: patterns of directories kept out (proto.ClaudeDirBlocked)
-	found          []string           // seen in running claude processes, in order of discovery
-	byPID          map[int]string     // live claude pid -> its config directory
-	bySession      map[string]procEnv // session a live claude runs (its sessions/<pid>.json) -> that claude's environment
-	scanned        time.Time
-	scanComplete   bool                // the last process scan could read the whole table, command lines and environments
-	scanGeneration uint64              // increments for every process scan
-	scanning       bool                // one process scan is populating the fields above
-	report         func(dirs []string) // tells the hub about newly found directories
-	scan           func() map[int]procEnv
-	scanChecked    func() (map[int]procEnv, bool)
+	scanMu           sync.Mutex
+	mu               sync.Mutex
+	known            []string           // from the hub: configured and remembered
+	explicit         []string           // from the hub: configured, when it names the subset (node.configure claude_config_dirs)
+	explicitKnown    bool               // false for an older hub: its mixed known list cannot tell configured from remembered
+	blocked          []string           // from the hub: patterns of directories kept out (proto.ClaudeDirBlocked)
+	found            []string           // seen in running claude processes, in order of discovery
+	byPID            map[int]string     // live claude pid -> its config directory
+	bySession        map[string]procEnv // session a live claude runs (its sessions/<pid>.json) -> that claude's environment
+	scanned          time.Time
+	scanComplete     bool                // the last process scan could read the whole table, command lines and environments
+	scanGeneration   uint64              // increments for every process scan
+	scanning         bool                // one process scan is populating the fields above
+	report           func(dirs []string) // tells the hub about newly found directories
+	scan             func() map[int]procEnv
+	scanChecked      func() (map[int]procEnv, bool)
+	scanCheckedFresh func() (map[int]procEnv, bool) // a test seam for the forced expiration scan
 
 	// runs: session a live claude runs -> that claude, when the scan read its command line (offlauncher.go).
 	runs map[string]claudeRun
@@ -660,6 +661,7 @@ func (n *Node) refreshClaudeDirsOnce(force bool, afterGeneration *uint64) (scann
 	d.scanComplete = false // discovery during the scan must not take the previous result for this one
 	scan := d.scan
 	scanChecked := d.scanChecked
+	scanCheckedFresh := d.scanCheckedFresh
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
@@ -671,10 +673,14 @@ func (n *Node) refreshClaudeDirsOnce(force bool, afterGeneration *uint64) (scann
 	switch {
 	case scan != nil: // a test's process table is complete by construction
 		envs, complete = scan(), true
+	case force:
+		if scanCheckedFresh != nil {
+			envs, complete = scanCheckedFresh()
+		} else {
+			envs, complete = scanClaudeProcessesCheckedFresh()
+		}
 	case scanChecked != nil:
 		envs, complete = scanChecked()
-	case force:
-		envs, complete = scanClaudeProcessesCheckedFresh()
 	default:
 		envs, complete = scanClaudeProcessesChecked()
 	}
