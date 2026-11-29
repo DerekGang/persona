@@ -88,6 +88,21 @@ struct IPadOneRowToolbarTests {
         #expect(fullFace.contains("TopBarDot("))
     }
 
+    /// The tab already names the page. A system navigation title in the same one-row bar duplicates it.
+    @Test func oneRowHidesRedundantNavigationTitles() throws {
+        let chat = try String(contentsOf: Self.apple.appending(path: "Persona/Views/Chat/ChatView.swift"), encoding: .utf8)
+        #expect(chat.contains(".navigationTitle(oneRowChrome ? \"\" : title)"))
+
+        let assistant = try String(contentsOf: Self.apple.appending(path: "Persona/Views/Assistant/AssistantView.swift"),
+                                   encoding: .utf8)
+        #expect(assistant.contains(".navigationTitle(oneRowToolbar ? \"\" : \"Persona\")"))
+
+        let chats = try String(contentsOf: Self.apple.appending(path: "Persona/Views/Chats/ChatsView.swift"), encoding: .utf8)
+        let agents = Self.body(of: "private struct AgentsList", in: chats)
+        #expect(agents.contains("@Environment(\\.ipadOneRowToolbar) private var ipadOneRowToolbar"))
+        #expect(agents.contains(".navigationTitle(ipadOneRowToolbar ? \"\" : \"Agents\")"))
+    }
+
     private static func body(of declaration: String, in source: String) -> String {
         guard let start = source.range(of: declaration)?.lowerBound,
               let brace = source[start...].firstIndex(of: "{") else { return "" }

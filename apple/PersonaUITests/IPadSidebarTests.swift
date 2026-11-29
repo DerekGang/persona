@@ -127,6 +127,7 @@ final class IPadSidebarTests: XCTestCase {
                            "\(name): the Persona menu is not in the tab bar's row")
             XCTAssertFalse(element("assistant-sidebar-button").exists, "\(name): the open sidebar's toggle is duplicated")
             XCTAssertFalse(element("assistant-new").exists, "\(name): New Chat is duplicated beside the sidebar's foot")
+            XCTAssertFalse(app.navigationBars["Persona"].exists, "\(name): the tab name is repeated as a navigation title")
             let head = element("assistant-switcher")
             XCTAssertTrue(head.waitForExistence(timeout: 5), "\(name): no sidebar head")
             XCTAssertEqual(head.frame.midY, agentsTab.frame.midY, accuracy: 16,
@@ -136,6 +137,7 @@ final class IPadSidebarTests: XCTestCase {
             agentsTab.tap()
             let row = app.buttons.matching(identifier: "agents.row").firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 20), "\(name): no Agent row:\n\(app.debugDescription)")
+            XCTAssertFalse(app.navigationBars["Agents"].exists, "\(name): the tab name is repeated over the Agents list")
             if !row.isHittable { app.swipeUp(velocity: .slow) }
             row.tap()
             let title = element("chat.title"), more = element("chat.more")
