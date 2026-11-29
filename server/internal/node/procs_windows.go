@@ -21,8 +21,7 @@ type winProc struct {
 	cwd       string
 	start     time.Time
 	// env holds only the variables asked for (upper-case names): the rest of it (tokens among them) is never kept.
-	env         map[string]string
-	envComplete bool // the whole environment block, not a failed or truncated read
+	env map[string]string
 }
 
 // maxProcEnv caps the environment block read from one process.
@@ -32,20 +31,11 @@ const maxProcEnv = 1 << 20
 // line, working directory, start time and the environment variables named in keys, and the parent of every process
 // (by pid). Processes this user may not read (another user's, protected ones) are left out of procs.
 func listWinProcs(want func(name string) bool, keys ...string) (procs []winProc, parents map[int]int, err error) {
-	procs, parents, _, err = listWinProcsChecked(want, keys...)
-	return procs, parents, err
-}
-
-// listWinProcsChecked is listWinProcs and whether every wanted process this user can still see was read completely.
-// A wanted process that exited during the snapshot is complete knowledge; one that still runs but cannot be read may
-// be a claude, so its caller must fail closed.
-func listWinProcsChecked(want func(name string) bool, keys ...string) (procs []winProc, parents map[int]int, complete bool, err error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, err
 	}
 	defer windows.CloseHandle(snap)
-	complete = true
 	parents = map[int]int{}
 	e := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
@@ -56,21 +46,15 @@ func listWinProcsChecked(want func(name string) bool, keys ...string) (procs []w
 		}
 		p, err := readWinProc(e.ProcessID, keys)
 		if err != nil {
-			if unreadableHere(int(e.ProcessID)) {
-				complete = false
-			}
 			continue
-		}
-		if len(keys) > 0 && !p.envComplete {
-			complete = false
 		}
 		p.pid, p.ppid, p.name = int(e.ProcessID), int(e.ParentProcessID), name
 		procs = append(procs, p)
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-		return nil, nil, false, err
+		return nil, nil, err
 	}
-	return procs, parents, complete, nil
+	return procs, parents, nil
 }
 
 // progName is a command line's program as the scans compare it (isClaudeCmd, agentOfCmd): base name, lower case,
@@ -125,14 +109,10 @@ func readWinProc(pid uint32, keys []string) (winProc, error) {
 	if len(keys) > 0 {
 		size := word(params, unsafe.Offsetof(rp.EnvironmentSize))
 		if size > maxProcEnv {
-			p.envComplete = false
 			size = maxProcEnv
 		}
-		if size == 0 {
-			p.envComplete = false
-		} else if block, err := readMem(h, word(params, unsafe.Offsetof(rp.Environment)), size); err == nil && uintptr(len(block)) == size {
+		if block, err := readMem(h, word(params, unsafe.Offsetof(rp.Environment)), size); err == nil {
 			p.env = pickEnv(utf16Bytes(block), keys)
-			p.envComplete = true
 		}
 	}
 	return p, nil

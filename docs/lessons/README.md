@@ -3,11 +3,13 @@
 The product name is Persona. This version has no previous-brand runtime compatibility; current contracts and the approval-gated operational migration are in [the naming contract](../operations/rename.md) and [the cutover](../operations/persona-cutover.md). Historical verification records do not authorize deployment.
 
 Pitfalls, odd behavior, and design trade-offs, one file per topic. Read the matching file before touching an area. Write new lessons into the matching section on the spot (if none fits, start a new section or a new file and register it here).
-The most common, cross-module ones also get one line in `CLAUDE.md` ("Most common pitfalls"). Design conclusions tied to a specific feature go into that feature's doc (`docs/<topic>.md`); this directory only records pitfalls.
+The most common, cross-module ones are collected in `docs/lessons/common.md`; the root `CLAUDE.md` only points there.
+Design conclusions tied to a specific feature go into that feature's doc (`docs/<topic>.md`); this directory only records pitfalls.
 
 | File | When to read |
 | --- | --- |
 | `readme-assets.md` | Product-facing README text and SVG assets: product spellings, Clients / Agents / Engines, language parity, icon contrast and honest demo coverage |
+| `common.md` | The cross-module traps people hit most: shared worktrees, background commands, simulator lifecycle, release-only Swift settings, state storage, version floors and hub/network ownership |
 | `workflow.md` | Several Agents changing the repo at once: simulators, mock ports, worktrees, rebase, migration names, scripts that wait on background tasks, claiming visibly with a same-day draft PR, short build-and-verify loops |
 | `source-anonymization.md` | Preparing a public history: contextual scanner matches, wire contracts, public verification keys, synthetic credentials, JSON escaping, security fixtures, retained trees, and isolated verification |
 | `rename.md` | Persona-only cutover: collision safety, distinct avatar IDs, central generation, registered app identities, platform upgrade risks and approval-gated data migration |
