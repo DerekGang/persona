@@ -864,7 +864,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		tier := strings.TrimSpace(a.Tier)
 		var tierChoice *tierPick // the tier's candidate when the tier gives the start its launcher
 		if tier != "" {
-			pick, err := s.pickTierCandidate(ctx, tier, tierFacts{Machine: am.ID})
+			pick, err := s.pickTierCandidate(ctx, tier, tierFacts{
+				Machine: am.ID, Launcher: strings.TrimSpace(a.Launcher), Model: a.Model,
+			})
 			if err != nil {
 				return "", fmt.Errorf("%w; no agent was started", err)
 			}

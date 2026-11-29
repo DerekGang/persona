@@ -81,14 +81,15 @@ type failureNoticeSequence struct {
 }
 
 type failureNoticeOutcome struct {
-	Run          ScheduleRun `json:"run"`
-	Of           time.Time   `json:"of,omitempty"` // run-start order; empty: Run.At, else RegisteredAt
-	RegisteredAt time.Time   `json:"registered_at,omitempty"`
-	Space        string      `json:"space,omitempty"`
-	Ready        bool        `json:"ready,omitempty"`
-	Status       string      `json:"status,omitempty"` // failed / ok / abandoned / neutral
-	Error        string      `json:"error,omitempty"`
-	Covered      bool        `json:"covered,omitempty"` // an existing streak notice already told this failure
+	Run             ScheduleRun `json:"run"`
+	Of              time.Time   `json:"of,omitempty"` // run-start order; empty: Run.At, else RegisteredAt
+	RegisteredAt    time.Time   `json:"registered_at,omitempty"`
+	Space           string      `json:"space,omitempty"`
+	OriginSessionID string      `json:"origin_session_id,omitempty"` // the task's conversation, not the run's own
+	Ready           bool        `json:"ready,omitempty"`
+	Status          string      `json:"status,omitempty"` // failed / ok / abandoned / neutral
+	Error           string      `json:"error,omitempty"`
+	Covered         bool        `json:"covered,omitempty"` // an existing streak notice already told this failure
 }
 
 type failureNoticePending struct {
@@ -102,6 +103,7 @@ type failureNoticePending struct {
 	Raw             string      `json:"raw,omitempty"`
 	Run             ScheduleRun `json:"run"`
 	Space           string      `json:"space,omitempty"`
+	OriginSessionID string      `json:"origin_session_id,omitempty"` // retained across retries and coalescing
 	Attempts        int         `json:"attempts,omitempty"`
 	NextAt          time.Time   `json:"next_at,omitempty"`
 	CreatedAt       time.Time   `json:"created_at,omitempty"`
@@ -157,7 +159,9 @@ func (s *Service) registerFailureNoticeRun(t Task, run ScheduleRun) {
 		if of.IsZero() {
 			of = run.At
 		}
-		outcomes = append(outcomes, failureNoticeOutcome{Run: run, Of: of, RegisteredAt: now, Space: t.Space})
+		outcomes = append(outcomes, failureNoticeOutcome{
+			Run: run, Of: of, RegisteredAt: now, Space: t.Space, OriginSessionID: t.SessionID,
+		})
 		b.Outcomes[key] = outcomes
 		b.sortOutcomesLocked(key)
 		changed = true
@@ -216,12 +220,15 @@ func (s *Service) settleFailureNoticeOutcome(ctx context.Context, t Task, run Sc
 			if of.IsZero() {
 				of = run.At
 			}
-			outcomes = append(outcomes, failureNoticeOutcome{Run: run, Of: of, RegisteredAt: now, Space: t.Space})
+			outcomes = append(outcomes, failureNoticeOutcome{
+				Run: run, Of: of, RegisteredAt: now, Space: t.Space, OriginSessionID: t.SessionID,
+			})
 			i = len(outcomes) - 1
 		}
 		o := &outcomes[i]
 		o.Run = run
 		o.Space = t.Space
+		o.OriginSessionID = t.SessionID
 		o.Status, o.Error, o.Covered, o.Ready = status, errText, covered, true
 		if o.RegisteredAt.IsZero() {
 			o.RegisteredAt = now
@@ -280,7 +287,10 @@ func (s *Service) deliverDueFailureNoticeLocked(ctx context.Context, sc *schedul
 func (s *Service) deliverFailureNotice(ctx context.Context, p failureNoticePending) bool {
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	t := Task{ID: p.Run.RefID, Title: p.Run.Title, SessionID: p.Run.SessionID, MachineID: p.Run.MachineID, Space: p.Space}
+	t := Task{
+		ID: p.Run.RefID, Title: p.Run.Title, SessionID: cmp.Or(p.OriginSessionID, p.Run.SessionID),
+		MachineID: p.Run.MachineID, Space: p.Space,
+	}
 	var m *Device
 	if p.Run.MachineID != "" {
 		if d, ok := s.device(dctx, p.Run.MachineID); ok {
@@ -478,6 +488,7 @@ func (b *failureNoticeBook) applyFailureLocked(key string, o failureNoticeOutcom
 		pending.Fingerprint, pending.PrevCount, pending.Total = fp, prevCount, seq.Total
 		pending.Raw = raw
 		pending.Run = o.Run
+		pending.OriginSessionID = o.OriginSessionID
 		return true
 	}
 	if seq.Alerted && !changedFingerprint {
@@ -485,7 +496,7 @@ func (b *failureNoticeBook) applyFailureLocked(key string, o failureNoticeOutcom
 	}
 	seq.Pending = append(seq.Pending, failureNoticePending{
 		ID: "fnt_" + randomHex(8), Kind: failureNoticeFailure, Fingerprint: fp, PrevCount: prevCount,
-		Total: seq.Total, Raw: raw, Run: o.Run, Space: o.Space,
+		Total: seq.Total, Raw: raw, Run: o.Run, Space: o.Space, OriginSessionID: o.OriginSessionID,
 		NextAt: now, CreatedAt: now,
 	})
 	return true
@@ -502,7 +513,7 @@ func (b *failureNoticeBook) applySuccessLocked(key string, o failureNoticeOutcom
 	if seq.Alerted {
 		seq.Pending = append(seq.Pending, failureNoticePending{
 			ID: "fnt_" + randomHex(8), Kind: failureNoticeRecovery, Count: total, Run: o.Run,
-			NextAt: now, CreatedAt: now,
+			OriginSessionID: o.OriginSessionID, NextAt: now, CreatedAt: now,
 		})
 	}
 	seq.Fingerprint, seq.Count, seq.Total, seq.Alerted = "", 0, 0, false

@@ -62,6 +62,36 @@ func TestFailureNoticesCoalesceTheSameNormalizedError(t *testing.T) {
 	}
 }
 
+func TestFailureAndRecoveryNoticesUseTheTaskOriginSession(t *testing.T) {
+	s, _ := newQuietService(t)
+	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead-origin"} })
+	ctx := context.Background()
+	now := time.Now().UTC()
+	task := failureNoticeTask()
+	task.SessionID = "lead-origin"
+	run := failureNoticeRun(now, "API Error: 503")
+	run.SessionID = "task-own"
+	s.settleFailureNoticeFailure(ctx, task, run, run.Error, false)
+	if !hasRelayFrom(s, "lead-origin", cardScheduleFailed, "Patrol") {
+		t.Fatalf("the failure did not return to the task origin: lead=%+v main=%+v",
+			laterFor(s, "lead-origin"), laterFor(s, "conv1"))
+	}
+	if hasRelayFrom(s, "conv1", cardScheduleFailed, "Patrol") {
+		t.Fatalf("the failure was routed by the run's own conversation: %+v", laterFor(s, "conv1"))
+	}
+
+	success := successNoticeRun(now.Add(time.Minute))
+	success.SessionID = "task-own"
+	s.settleFailureNoticeSuccess(ctx, task, success)
+	if !hasRelayFrom(s, "lead-origin", cardScheduleRecovered, "Patrol") {
+		t.Fatalf("the recovery did not return to the task origin: lead=%+v main=%+v",
+			laterFor(s, "lead-origin"), laterFor(s, "conv1"))
+	}
+	if hasRelayFrom(s, "conv1", cardScheduleRecovered, "Patrol") {
+		t.Fatalf("the recovery was routed by the run's own conversation: %+v", laterFor(s, "conv1"))
+	}
+}
+
 func TestFailureNoticesReportAChangedErrorWithCounts(t *testing.T) {
 	s, f := newFailureNoticeService(t)
 	ctx := context.Background()

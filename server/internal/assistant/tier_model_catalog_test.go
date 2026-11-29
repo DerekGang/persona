@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -111,6 +112,49 @@ func TestTierExplicitOverridesBeforeModelValidation(t *testing.T) {
 	if slot.pick != nil || params["launcher"] != "other" || params["model"] != "not-catalogued" {
 		t.Fatalf("an explicit launcher did not bypass the tier: %v %+v", params, slot.pick)
 	}
+}
+
+func TestExplicitLauncherBypassesTierCatalogInAgentStarts(t *testing.T) {
+	newService := func(t *testing.T) (*Service, *fakeHub) {
+		t.Helper()
+		s, f := pickerService(t, map[string]ModelTier{
+			"dev": {Launcher: "fast", Model: "gone-0", Candidates: []TierCandidate{
+				{Launcher: "fast", Model: "gone-0"}, {Launcher: "claude", Model: "gone-1"},
+			}},
+		})
+		f.launcherList = []proto.Launcher{{Name: "fast"}, {Name: "claude"}, {Name: "own"}}
+		f.agentModels = map[string][]proto.AgentModel{
+			"fast": {{ID: "catalog-only"}}, "claude": {{ID: "catalog-other"}}, "own": {{ID: "own-model"}},
+		}
+		return s, f
+	}
+
+	t.Run("agent_start", func(t *testing.T) {
+		s, f := newService(t)
+		args := json.RawMessage(`{"machine":"server","cwd":"/code/app","prompt":"Inspect","tier":"dev","launcher":"own"}`)
+		if _, err := s.runTool(context.Background(), "server", "conv1", "agent_start", args); err != nil {
+			t.Fatalf("an explicit launcher was held to the tier's model catalog: %v", err)
+		}
+		starts := f.started()
+		if len(starts) != 1 || starts[0]["launcher"] != "own" || starts[0]["model"] != nil {
+			t.Fatalf("explicit-launcher start = %+v", starts)
+		}
+	})
+
+	t.Run("agentStartTier", func(t *testing.T) {
+		s, _ := newService(t)
+		dev, ok := s.machineByName(context.Background(), "server")
+		if !ok {
+			t.Fatal("no server")
+		}
+		run, err := s.agentStartTier(context.Background(), dev, "dev", "own")
+		if err != nil {
+			t.Fatalf("an explicit launcher was held to the tier's model catalog: %v", err)
+		}
+		if run != (a2aRun{}) {
+			t.Fatalf("a launcher of the caller's own took from the tier: %+v", run)
+		}
+	})
 }
 
 func TestTierContinuationKeepsItsCandidateWhenAlternativesAreRejected(t *testing.T) {
