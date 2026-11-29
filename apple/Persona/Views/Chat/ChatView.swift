@@ -457,7 +457,7 @@ struct ChatView: View {
             }
         }
         .stackSegment()
-        .navigationTitle(oneRowChrome ? "" : title)
+        .navigationTitle(oneRowChrome && !backgroundActivity ? "" : title)
         .navigationBarTitleDisplayMode(.inline)
         // Agents chats draw their own header (devChrome) so it can follow the scroll; the assistant's floats over the
         // chat (AssistantTopBar, drawn by AssistantView over this page and the new-conversation page). Where the system

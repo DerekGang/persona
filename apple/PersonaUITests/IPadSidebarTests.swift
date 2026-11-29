@@ -128,6 +128,13 @@ final class IPadSidebarTests: XCTestCase {
             XCTAssertFalse(element("assistant-sidebar-button").exists, "\(name): the open sidebar's toggle is duplicated")
             XCTAssertFalse(element("assistant-new").exists, "\(name): New Chat is duplicated beside the sidebar's foot")
             XCTAssertFalse(app.navigationBars["Persona"].exists, "\(name): the tab name is repeated as a navigation title")
+            bar.tap()
+            let background = app.buttons["background-activity-menu"].firstMatch
+            XCTAssertTrue(background.waitForExistence(timeout: 5), "\(name): no Background activity menu")
+            background.tap()
+            XCTAssertTrue(app.navigationBars["Background activity"].waitForExistence(timeout: 10),
+                          "\(name): one-row chrome cleared the sheet title")
+            app.buttons["sheet-close"].firstMatch.tap()
             let head = element("assistant-switcher")
             XCTAssertTrue(head.waitForExistence(timeout: 5), "\(name): no sidebar head")
             XCTAssertEqual(head.frame.midY, agentsTab.frame.midY, accuracy: 16,

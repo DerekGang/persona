@@ -91,7 +91,7 @@ struct IPadOneRowToolbarTests {
     /// The tab already names the page. A system navigation title in the same one-row bar duplicates it.
     @Test func oneRowHidesRedundantNavigationTitles() throws {
         let chat = try String(contentsOf: Self.apple.appending(path: "Persona/Views/Chat/ChatView.swift"), encoding: .utf8)
-        #expect(chat.contains(".navigationTitle(oneRowChrome ? \"\" : title)"))
+        #expect(chat.contains(".navigationTitle(oneRowChrome && !backgroundActivity ? \"\" : title)"))
 
         let assistant = try String(contentsOf: Self.apple.appending(path: "Persona/Views/Assistant/AssistantView.swift"),
                                    encoding: .utf8)
