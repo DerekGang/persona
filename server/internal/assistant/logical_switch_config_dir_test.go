@@ -72,6 +72,38 @@ func TestConversationSwitchPreparesClaudeInAssistantProfile(t *testing.T) {
 	}
 }
 
+func TestConversationSwitchPreservesExplicitConfigDir(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		binding string
+		request string
+	}{
+		{name: "explicit legacy beside default binding", request: assistantConfigDirLegacy},
+		{name: "explicit default beside legacy binding", binding: assistantConfigDirLegacy, request: "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newConversationSwitchTestRig(t)
+			setModel(t, r.s, "assistant", ModelBinding{ConfigDir: tc.binding})
+			r.f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
+				var p map[string]any
+				_ = json.Unmarshal(raw, &p)
+				return segmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
+			})
+
+			code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost,
+				"/api/v1/assistant/conversation-switches", "",
+				`{"conversation_ids":["fresh-chat"],"launcher":"claude","model":"new-model","config_dir":"`+tc.request+`"}`)
+			started := conversationSwitchTestDecode(t, code, raw)
+			report := conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
+			item := conversationSwitchTestItemFor(t, report, "fresh-chat")
+			prepare := conversationSwitchTestPreparationFor(t, r, item)
+			if got := prepare["config_dir"]; got != tc.request {
+				t.Fatalf("prepare config_dir = %v, want explicit %q; params=%+v", got, tc.request, prepare)
+			}
+		})
+	}
+}
+
 func TestZeroTurnRecoveryCarriesClaudeProfile(t *testing.T) {
 	rig := setupZeroTurnPlaceholderRig(t, 6, "not_found", false)
 	ctx := t.Context()
