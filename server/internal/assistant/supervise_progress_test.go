@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -64,7 +65,7 @@ func TestNoProgressWhileOnlySleepingAndPolling(t *testing.T) {
 			t.Fatalf("minute %d: the same stretch changed its key: %q, then %q", i, first.Key, g.Key)
 		}
 	}
-	if first.Kind != sigNoProgress || first.Minutes != 30 || first.Calls != 31 || first.Waits != 30 ||
+	if first.Kind != sigNoProgress || first.Minutes != 30 || first.Calls != 30 || first.Waits != 30 ||
 		!strings.Contains(first.Detail, "./scripts/status.sh") || !strings.Contains(first.Detail, "在等待") {
 		t.Fatalf("the signal = %+v", first)
 	}
@@ -147,13 +148,12 @@ func TestNoProgressNotRaisedOnRealProgress(t *testing.T) {
 }
 
 // After a delivery PR exists, alternating sleep and read-only PR status checks are polling, not progress, and use the
-// short post-PR window. act_pr_create alone starts that window too.
+// short post-PR window. A bare act_pr_create is not a PR identity and must not start it.
 func TestNoProgressPostPRPollingUsesShortWindow(t *testing.T) {
 	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
 		task Todo
-		at0  string
 	}{
 		{
 			name: "recorded open PR",
@@ -162,18 +162,15 @@ func TestNoProgressPostPRPollingUsesShortWindow(t *testing.T) {
 				Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}},
 		},
 		{
-			name: "act_pr_create",
-			task: Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}},
-			at0:  transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr create --title x"}`)),
+			name: "recorded PR URL without status",
+			task: Todo{ID: "t", PRURL: "https://github.com/o/r/pull/123",
+				Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Service{}
 			for i := 0; i <= 10; i++ {
 				activity := pollActivity(i)
-				if i == 0 && tc.at0 != "" {
-					activity = tc.at0
-				}
 				c := spinning(base, i, activity)
 				now := base.Add(time.Duration(i) * time.Minute)
 				g, ok := s.noProgressSignal(tc.task, c, now)
@@ -185,6 +182,155 @@ func TestNoProgressPostPRPollingUsesShortWindow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNoProgressPrePRGitHubResearchIsNeutral(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	reads := []string{
+		transcript.Activity("Bash", json.RawMessage(`{"command":"gh issue view 101"}`)),
+		transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr view 202"}`)),
+		transcript.Activity("Bash", json.RawMessage(`{"command":"gh issue list --state open"}`)),
+		transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr list --state open"}`)),
+	}
+	s := &Service{}
+	for i, read := range reads {
+		c := spinning(base, i, read)
+		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
+			t.Fatalf("pre-PR research call %d raised no_progress: %+v", i, g)
+		}
+	}
+	s.progress.mu.Lock()
+	w := s.progress.m[[2]string{"box", "s1"}]
+	s.progress.mu.Unlock()
+	if w == nil || w.calls != 0 {
+		t.Fatalf("pre-PR research entered the polling denominator: %+v", w)
+	}
+	if g, ok := s.noProgressSignal(task, spinning(base, 30, reads[0]), base.Add(30*time.Minute)); ok {
+		t.Fatalf("one repeated research call after 30 minutes raised: %+v", g)
+	}
+}
+
+func TestNoProgressPrePRRepeatedGitHubReadIsPolling(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	read := transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr view 202"}`))
+	s := &Service{}
+	for i := 0; i <= 4; i++ {
+		c := spinning(base, i, read)
+		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
+			t.Fatalf("repeated pre-PR read raised before 30 minutes: %+v", g)
+		}
+	}
+	if g, ok := s.noProgressSignal(task, spinning(base, 30, read), base.Add(30*time.Minute)); !ok {
+		t.Fatal("repeated pre-PR GitHub read did not count as polling after the ordinary window")
+	} else if g.Calls < 4 || g.Waits != g.Calls {
+		t.Fatalf("repeated pre-PR GitHub read did not accumulate waits: %+v", g)
+	}
+}
+
+func TestNoProgressPostPRNeutralReadsDoNotDiluteWaitRatio(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	task := Todo{ID: "t", PRURL: "https://github.com/o/r/pull/123",
+		PRStatus:    &TodoPRStatus{URL: "https://github.com/o/r/pull/123", State: "open"},
+		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	s := &Service{}
+	for i := 0; i <= 10; i++ {
+		var activity string
+		switch i % 4 {
+		case 0:
+			activity = transcript.Activity("sleep", json.RawMessage(`{"duration":"1s"}`))
+		case 1:
+			activity = transcript.Activity("Bash", json.RawMessage(fmt.Sprintf(`{"command":"rg pattern-%d"}`, i)))
+		case 2:
+			activity = transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr view 123"}`))
+		default:
+			if (i/4)%2 == 0 {
+				activity = transcript.Activity("Bash", json.RawMessage(fmt.Sprintf(`{"command":"cat file-%d.md"}`, i)))
+			} else {
+				activity = transcript.Activity("Bash", json.RawMessage(`{"command":"git status"}`))
+			}
+		}
+		g, ok := s.noProgressSignal(task, spinning(base, i, activity), base.Add(time.Duration(i)*time.Minute))
+		switch {
+		case i < 10 && ok:
+			t.Fatalf("minute %d: neutral reads raised early: %+v", i, g)
+		case i == 10 && !ok:
+			t.Fatal("neutral reads diluted the post-PR wait ratio")
+		case i == 10 && (g.Calls < 4 || g.Waits != g.Calls):
+			t.Fatalf("neutral reads were not accumulated as waits: %+v", g)
+		}
+	}
+}
+
+func TestNoProgressFailedOrDryRunCreateDoesNotStartShortWindow(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	for _, command := range []string{"gh pr create --dry-run", "gh pr create --title x"} {
+		t.Run(command, func(t *testing.T) {
+			task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+			create := transcript.Activity("Bash", json.RawMessage(fmt.Sprintf(`{"command":%q}`, command)))
+			s := &Service{}
+			for i := 0; i <= 10; i++ {
+				activity := pollActivity(i)
+				if i == 0 {
+					activity = create
+				}
+				if g, ok := s.noProgressSignal(task, spinning(base, i, activity), base.Add(time.Duration(i)*time.Minute)); ok {
+					t.Fatalf("minute %d: create without a PR used the short window: %+v", i, g)
+				}
+			}
+			if g, ok := s.noProgressSignal(task, spinning(base, 10, pollActivity(10)), base.Add(30*time.Minute)); !ok {
+				t.Fatal("create without a PR did not retain the ordinary no-progress window")
+			} else if g.Minutes != 30 {
+				t.Fatalf("create without a PR signal = %+v", g)
+			}
+		})
+	}
+}
+
+func TestNoProgressPostPRWindowIsTaskBoundWithinOneStretch(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	withPR := Todo{ID: "with-pr", PRURL: "https://github.com/o/r/pull/1",
+		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	withoutPR := Todo{ID: "without-pr", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	s := &Service{}
+	for i := 0; i <= 10; i++ {
+		c := spinning(base, i, pollActivity(i))
+		if _, ok := s.noProgressSignal(withPR, c, base.Add(time.Duration(i)*time.Minute)); i == 10 && !ok {
+			t.Fatal("the task with an open PR did not raise")
+		}
+	}
+	if g, ok := s.noProgressSignal(withoutPR, spinning(base, 10, pollActivity(10)), base.Add(10*time.Minute)); ok {
+		t.Fatalf("the same-session task without a PR inherited the short window: %+v", g)
+	}
+	if g, ok := s.noProgressSignal(withoutPR, spinning(base, 10, pollActivity(10)), base.Add(30*time.Minute)); !ok {
+		t.Fatal("the same-session task without a PR did not use the ordinary window")
+	} else if g.Minutes != 30 {
+		t.Fatalf("same-session task without a PR signal = %+v", g)
+	}
+}
+
+func TestNoProgressPostPRWindowBoundary(t *testing.T) {
+	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	task := Todo{ID: "t", PRURL: "https://github.com/o/r/pull/123",
+		PRStatus:    &TodoPRStatus{URL: "https://github.com/o/r/pull/123", State: "open"},
+		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+	s := &Service{}
+	var c proto.Session
+	for i := 0; i <= 9; i++ {
+		c = spinning(base, i, pollActivity(i))
+		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
+			t.Fatalf("minute %d: raised before 10 minutes: %+v", i, g)
+		}
+	}
+	if g, ok := s.noProgressSignal(task, c, base.Add(10*time.Minute-time.Second)); ok {
+		t.Fatalf("9m59s raised early: %+v", g)
+	}
+	if g, ok := s.noProgressSignal(task, c, base.Add(10*time.Minute)); !ok {
+		t.Fatal("10m did not raise")
+	} else if g.Minutes != 10 {
+		t.Fatalf("10m signal = %+v", g)
 	}
 }
 

@@ -22,11 +22,13 @@ import (
 // a release, a deploy), a real build or test, and a message from the user or the supervisor. Transcript writes, reports
 // without evidence and reading or searching are not progress by themselves.
 //
-// Each tool call the hub sees (a new ActivityAt, from the session lists and the supervision pass) counts once; it is a
-// wait when its activity is waiting (sleep, until, while, wait, ScheduleWakeup, Monitor, background output), checking CI
-// or PR/issue state, or when it says the same as an earlier call of the stretch. The signal comes for a working agent once the
-// stretch is spinAfter old, the hub saw at least superviseSpinCalls calls in it, at least four in five were waits, and
-// the latest one is recent (an agent that went silent is `stalled`'s).
+// Each tool call the hub sees (a new ActivityAt, from the session lists and the supervision pass) counts once when it
+// is a wait, or as a repeated neutral read. A different neutral read is kept out of the denominator. A call is a wait
+// when its activity is waiting (sleep, until, while, wait, ScheduleWakeup, Monitor, background output), checking CI,
+// a GitHub read after an open delivery PR exists or when the same line repeats, or when it says the same as an earlier
+// call of the stretch. The signal comes for a working agent once the stretch is spinAfter old, the hub saw at least
+// superviseSpinCalls calls in it, at least four in five were waits, and the latest one is recent (an agent that went
+// silent is `stalled`'s).
 //
 // The watch is in memory: after a manager restart a stretch starts over, so the signal can come later, never sooner.
 
@@ -314,24 +316,32 @@ func (s *Service) observeProgress(c proto.Session, now time.Time) {
 	}
 	w.lastCall = *c.ActivityAt
 	line := strings.TrimSpace(c.Activity)
-	if activityKey(line) == "act_pr_create" {
-		w.postPR = true
-		w.postPRTask = ""
-	}
 	switch kind := activityCall(line); {
 	case kind == callProgress:
 		w.restart(now)
 	default:
+		key := activityKey(line)
+		if key == "act_github_read" && (w.postPR || w.lines[line] > 0) || kind == callNeutral && w.postPR {
+			kind = callWait
+		}
+		if kind == callNeutral && w.lines[line] == 0 {
+			w.noteLine(line)
+			return
+		}
 		w.calls++
 		if kind == callWait || w.lines[line] > 0 {
 			w.waits++
 		}
-		if w.lines == nil {
-			w.lines = map[string]int{}
-		}
-		if _, ok := w.lines[line]; ok || len(w.lines) < spinLines {
-			w.lines[line]++
-		}
+		w.noteLine(line)
+	}
+}
+
+func (w *spinWatch) noteLine(line string) {
+	if w.lines == nil {
+		w.lines = map[string]int{}
+	}
+	if _, ok := w.lines[line]; ok || len(w.lines) < spinLines {
+		w.lines[line]++
 	}
 }
 
