@@ -232,9 +232,9 @@ private fun FileImage(file: SessionFileContent, modifier: Modifier, whole: java.
     }
     Box(modifier.fillMaxWidth().clipToBounds()) {
         when {
-            model == null -> Loading()
             whole == null && imageBytes?.isEmpty() == true || failed ->
                 JEmptyState(stringResource(R.string.files_image_failed), stringResource(R.string.files_image_failed_message))
+            model == null -> Loading()
             else -> AsyncImage(model = model, contentDescription = file.name, contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().transformable(gestures).graphicsLayer {
                     scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
