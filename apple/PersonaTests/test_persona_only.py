@@ -431,6 +431,15 @@ class PersonaOnlyTests(unittest.TestCase):
                     self.assertNotIn("Claude", value, f"{path} {key} {language}")
         for path in ["Persona/Resources/Info.plist", "Vision/Resources/Info.plist"]:
             self.assertNotIn("Claude", source(path), path)
+        project = yaml.safe_load(source("project.yml"))["targets"]
+        for target, plist_path in [("Persona", "Persona/Resources/Info.plist"),
+                                   ("PersonaVision", "Vision/Resources/Info.plist")]:
+            properties = project[target]["info"]["properties"]
+            plist = plistlib.loads(source(plist_path).encode("utf-8"))
+            for key, value in properties.items():
+                if key.endswith("UsageDescription"):
+                    self.assertNotIn("Claude", value, f"{target} {key}")
+                    self.assertEqual(value, plist.get(key), f"{target} {key} differs from {plist_path}")
 
         shortcuts = json.loads(source("Persona/Intents/AppShortcuts.xcstrings"))["strings"]
         for key, entry in shortcuts.items():
