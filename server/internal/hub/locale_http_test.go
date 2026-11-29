@@ -49,6 +49,46 @@ func TestAccountLanguageAPIInvalidLocaleIsLocalized(t *testing.T) {
 	}
 }
 
+func TestAccountLanguageAPIRecoversCorruptStoredValue(t *testing.T) {
+	for _, raw := range []string{`{"locale":"ja"}`, `42`} {
+		t.Run(raw, func(t *testing.T) {
+			h := newTestHub(t)
+			h.cfg.InitialLocale = i18n.En
+			store := &settingsStore{vals: map[string][]byte{userLocaleSetting: []byte(raw)}}
+			h.store = store
+
+			w, got := accountLanguageCallInLanguage(t, h, http.MethodGet, "", i18n.En)
+			if w.Code != http.StatusOK || got["locale"] != string(i18n.En) || got["configured"] != true {
+				t.Fatalf("corrupt GET: %d %s", w.Code, w.Body.String())
+			}
+			w, got = accountLanguageCallInLanguage(t, h, http.MethodPut, `{"locale":"ja"}`, i18n.En)
+			if w.Code != http.StatusOK || got["locale"] != string(i18n.Ja) || got["configured"] != true {
+				t.Fatalf("repair PUT: %d %s", w.Code, w.Body.String())
+			}
+			if h.userLang() != i18n.Ja || string(store.vals[userLocaleSetting]) != `"ja"` {
+				t.Fatalf("repair stored %s, effective %s", store.vals[userLocaleSetting], h.userLang())
+			}
+		})
+	}
+}
+
+func TestAccountLanguageAPIReadFailureRemainsUnavailable(t *testing.T) {
+	broken := &unreadableSettings{
+		settingsStore: &settingsStore{vals: map[string][]byte{userLocaleSetting: []byte(`"ja"`)}},
+	}
+	broken.fail.Store(true)
+	h := newTestHub(t)
+	h.cfg.InitialLocale = i18n.En
+	h.store = broken
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		w, got := accountLanguageCallInLanguage(t, h, method, `{"locale":"en"}`, i18n.En)
+		if w.Code != http.StatusServiceUnavailable || got["code"] != "internal" ||
+			!strings.Contains(w.Body.String(), i18n.T(i18n.En, "http-status.unavailable")) {
+			t.Fatalf("%s with unreadable store: %d %s", method, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestAccountLanguageAPISeedUpdateAndValidation(t *testing.T) {
 	h := newTestHub(t)
 	store := &settingsStore{vals: map[string][]byte{}}

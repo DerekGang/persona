@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
@@ -60,8 +61,8 @@ func (h *Hub) loadUserLangLocked(ctx context.Context) bool {
 		h.langs.userLoaded = true
 		return true
 	}
-	var s string
-	ok, err := h.store.Setting(ctx, userLocaleSetting, &s)
+	var raw json.RawMessage
+	ok, err := h.store.Setting(ctx, userLocaleSetting, &raw)
 	if err != nil {
 		h.logf("load %s: %v", userLocaleSetting, err)
 		return false // read again at the next hello, before any decides it
@@ -70,9 +71,17 @@ func (h *Hub) loadUserLangLocked(ctx context.Context) bool {
 	// Existence is the seed boundary. A corrupt stored value is still not permission for the next client_hello to
 	// replace it; an explicit account-language write repairs it.
 	h.langs.userSet = ok
+	if !ok {
+		return true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		h.logf("ignoring %s: stored value is not a string", userLocaleSetting)
+		return true
+	}
 	if l := i18n.Lang(s); ok && i18n.Valid(l) {
 		h.userLocale.Store(l)
-	} else if ok {
+	} else {
 		h.logf("ignoring invalid %s: %q", userLocaleSetting, s)
 	}
 	return true

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LANG_NAMES, LANGS, t } from "../../i18n";
 import { api, errorText, isAbort, onCredentialChange } from "../../lib/api";
-import { cx, Spinner, toast } from "../../ui/atoms";
+import { Button, cx, Spinner, toast } from "../../ui/atoms";
 import { controlClass } from "./LanguageRow";
 import { Row, RowFailed } from "./SettingsParts";
 
@@ -48,8 +48,8 @@ export function AccountLanguageRow() {
     };
   }, [load]);
 
-  const choose = async (locale: string) => {
-    if (typeof state !== "object" || !("locale" in state) || locale === state.locale) return;
+  const save = async (locale: string, force: boolean) => {
+    if (typeof state !== "object" || !("locale" in state) || (!force && locale === state.locale)) return;
     const previous = state;
     const id = ++latest.current;
     abort.current?.abort();
@@ -66,6 +66,7 @@ export function AccountLanguageRow() {
       if (id === latest.current) setBusy(false);
     }
   };
+  const choose = (locale: string) => void save(locale, false);
 
   const label = t("language.account_label");
   const hint = typeof state === "object" && "locale" in state && !state.configured ? t("language.account_unset_hint") : t("language.account_hint");
@@ -81,19 +82,26 @@ export function AccountLanguageRow() {
       {state === "loading" ? (
         <Spinner />
       ) : state === "unsupported" ? null : (
-        <select
-          value={state.locale}
-          onChange={(e) => void choose(e.target.value)}
-          disabled={busy}
-          className={cx(controlClass, "min-w-[140px] disabled:opacity-60 max-sm:w-full")}
-          aria-label={label}
-        >
-          {LANGS.map((l) => (
-            <option key={l} value={l} lang={l}>
-              {LANG_NAMES[l]}
-            </option>
-          ))}
-        </select>
+        <>
+          <select
+            value={state.locale}
+            onChange={(e) => choose(e.target.value)}
+            disabled={busy}
+            className={cx(controlClass, "min-w-[140px] disabled:opacity-60 max-sm:w-full")}
+            aria-label={label}
+          >
+            {LANGS.map((l) => (
+              <option key={l} value={l} lang={l}>
+                {LANG_NAMES[l]}
+              </option>
+            ))}
+          </select>
+          {state.configured ? null : (
+            <Button tone="secondary" disabled={busy} onClick={() => void save(state.locale, true)} className="max-sm:w-full">
+              {t("language.account_apply")}
+            </Button>
+          )}
+        </>
       )}
     </Row>
   );

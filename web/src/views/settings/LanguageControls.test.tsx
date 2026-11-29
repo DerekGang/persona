@@ -55,6 +55,16 @@ function choose(select: HTMLSelectElement, value: string) {
 }
 
 describe("language controls", () => {
+  it("persists the current fallback when no account language has been seeded", async () => {
+    act(() => root.render(<AccountLanguageRow />));
+    await act(async () => calls[0].resolve({ locale: "zh-Hans", configured: false }));
+    const apply = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "language.account_apply")!;
+    act(() => apply.click());
+    expect(calls.at(-1)).toMatchObject({ path: "/settings/account-language", method: "PUT", json: { locale: "zh-Hans" } });
+    await act(async () => calls.at(-1)!.resolve({ locale: "zh-Hans", configured: true }));
+    expect(host.textContent).not.toContain("language.account_apply");
+  });
+
   it("keeps the account reply language separate from this browser's UI language", async () => {
     act(() => root.render(<><LanguageRow /><AccountLanguageRow /></>));
     expect(calls[0]).toMatchObject({ path: "/settings/account-language", method: "GET" });
