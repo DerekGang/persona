@@ -63,9 +63,9 @@ func (r *runner) fallbackRun(ctx context.Context, scheduled modapi.BriefSchedule
 	if r.schedule == nil || !r.schedule.ClaimFallbackReceipt(ctx, FallbackKey(scheduled.RefID, scheduled.Due)) {
 		return
 	}
-	label := run.FallbackLabel
+	label := task.FallbackLabel
 	if label == "" {
-		label = task.FallbackLabel
+		label = run.FallbackLabel
 	}
 	if label == "" {
 		label = run.Label

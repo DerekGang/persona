@@ -98,14 +98,25 @@ func (s *Service) briefFailure(session, asked string, cut bool) bool {
 
 func (s *Service) briefFallback(ctx context.Context, scheduled ScheduleRun, t Task, m Device) {
 	if r, ok := s.briefingRunner(); ok {
+		t = taskWithNoticeOrigin(t, scheduled)
 		r.Fallback(ctx, briefScheduleRun(scheduled), s.briefTaskInfo(ctx, t), modapi.BriefDevice{ID: m.ID, Name: m.Name})
 	}
 }
 
 func (s *Service) briefNotStarted(ctx context.Context, t Task, failed ScheduleRun, retry bool) {
 	if r, ok := s.briefingRunner(); ok {
+		t = taskWithNoticeOrigin(t, failed)
 		r.NotStarted(ctx, s.briefTaskInfo(ctx, t), briefScheduleRun(failed), retry)
 	}
+}
+
+// taskWithNoticeOrigin restores the source conversation captured before runTask changed its destination. Briefing
+// fallbacks need it for the same Space/session redaction decision as failure routing.
+func taskWithNoticeOrigin(t Task, run ScheduleRun) Task {
+	if run.noticeOriginSet {
+		t.MachineID, t.SessionID = run.noticeOrigin.MachineID, run.noticeOrigin.SessionID
+	}
+	return t
 }
 
 func (s *Service) briefPush(session string, l i18n.Lang, report bool) string {
