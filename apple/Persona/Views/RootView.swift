@@ -803,7 +803,6 @@ private struct TabPage<Page: View>: View, Equatable {
                 // The Separate layout in the new look (#4206): the one sidebar's column with Persona's part, Persona's
                 // page beside it (the Agents page's split, as the Sidebar layout's), the system's tab bar kept.
                 ChatsView()
-                    .environment(\.ipadOneRowToolbar, oneRowToolbar)
                     .environment(\.unifiedSidebar, part)
                     .modifier(TabActivityScope(tab: .assistant))
                 #else
@@ -815,6 +814,11 @@ private struct TabPage<Page: View>: View, Equatable {
                 #endif
             }
             .equatable()
+            #if os(iOS)
+            // Keep the capability outside TabPage's always-equal boundary, so a Split View / Stage Manager width
+            // change still updates the page it was built for.
+            .environment(\.ipadOneRowToolbar, oneRowToolbar)
+            #endif
         }
         .badge(model.badges.assistant ?? 0)
     }
@@ -836,7 +840,6 @@ private struct TabPage<Page: View>: View, Equatable {
             TabPage {
                 ChatsView()
                 #if os(iOS)
-                    .environment(\.ipadOneRowToolbar, oneRowToolbar)
                     // The Separate layout in the new look (#4206): the one sidebar's column with the Agents' part.
                     .environment(\.unifiedSidebar, part)
                 #endif
@@ -846,6 +849,9 @@ private struct TabPage<Page: View>: View, Equatable {
                 #endif
             }
             .equatable()
+            #if os(iOS)
+            .environment(\.ipadOneRowToolbar, oneRowToolbar)
+            #endif
         }
         .badge(model.badges.agents ?? 0)
     }

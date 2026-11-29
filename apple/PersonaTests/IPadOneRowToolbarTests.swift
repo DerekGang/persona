@@ -37,6 +37,12 @@ struct IPadOneRowToolbarTests {
         #expect(!tabs.contains(".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
         #expect(persona.contains(".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
         #expect(agents.contains(".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
+        let personaEquatable = try #require(persona.range(of: ".equatable()"))
+        let personaCapability = try #require(persona.range(of: ".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
+        #expect(personaEquatable.lowerBound < personaCapability.lowerBound)
+        let agentsEquatable = try #require(agents.range(of: ".equatable()"))
+        let agentsCapability = try #require(agents.range(of: ".environment(\\.ipadOneRowToolbar, oneRowToolbar)"))
+        #expect(agentsEquatable.lowerBound < agentsCapability.lowerBound)
         #expect(!sidebar.contains("ipadOneRowToolbar"))
         for path in ["Persona/Views/Assistant/AssistantView.swift", "Persona/Views/Chat/ChatView.swift",
                      "Persona/Views/Chats/ChatsView.swift", "Persona/Views/Shell/UnifiedSidebar.swift"] {
