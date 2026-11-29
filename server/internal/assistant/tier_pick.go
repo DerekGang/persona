@@ -63,6 +63,8 @@ type tierPick struct {
 	Args map[string]any
 	// Bypass leaves an explicitly named launcher alone: the tier neither validates nor fills this start.
 	Bypass bool
+	// ResolvedModel is the caller's explicit model as accepted by the launcher's catalog (its resolved spelling).
+	ResolvedModel string
 }
 
 // tierCandidateCheck is one candidate as the pick judged it (several candidates only).
@@ -126,7 +128,8 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 		})
 	}
 	t := p.Tiers[name]
-	list := slices.Clone(s.reprojectCandidates(ctx, t.list()))
+	configured := slices.Clone(s.reprojectCandidates(ctx, t.list()))
+	list := slices.Clone(configured)
 	pick := tierPick{Profile: p.ID, Active: active, Name: name, Of: len(list), Reason: tierReasonOnly}
 	if facts.Launcher != "" && facts.Launcher != list[0].Launcher {
 		pick.Candidate, pick.Bypass = -1, true
@@ -149,6 +152,10 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 	c := list[pick.Candidate]
 	if proto.IsExternalLauncher(c.Launcher) {
 		return tierPick{}, i18n.Err("external-adapter.purpose_unsupported")
+	}
+	if facts.Model != "" {
+		pick.ResolvedModel = c.Model
+		c = configured[pick.Candidate]
 	}
 	pick.Tier = t.on(c)
 	return pick, nil

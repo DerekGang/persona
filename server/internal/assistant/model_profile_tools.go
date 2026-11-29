@@ -228,7 +228,7 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 	t := pick.Tier
 	if layTier(t, &launcher, &model, &effort) {
 		if facts.Model != "" {
-			model = t.Model // an accepted alias uses the launcher's resolved spelling
+			model = pick.ResolvedModel // an accepted alias uses the launcher's resolved spelling
 		}
 		if speed == "" && (model == "" || model == t.Model) {
 			speed = t.Speed

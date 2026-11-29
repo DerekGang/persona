@@ -883,6 +883,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				if a.PermissionMode == "" && t.PermissionMode != "" {
 					a.PermissionMode = t.PermissionMode
 				}
+				if a.Model != "" && pick.ResolvedModel != "" {
+					a.Model = pick.ResolvedModel
+				}
 			}
 		}
 		// The tier that actually contributed a launcher is a caller choice: fitLauncher refuses where its launcher is
