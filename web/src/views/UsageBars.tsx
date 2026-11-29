@@ -138,15 +138,20 @@ export function SidebarUsage() {
 function SidebarUsageShown() {
   const accounts = useUsageWindows();
   const pinned = usePinnedUsageAccounts();
-  return sidebarUsageNeedsAttention(accounts, pinned) ? <SidebarUsageInner accounts={accounts} /> : null;
-}
-
-function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
+  const probeProviders = liveAccounts(accounts).length === 0;
+  useEffect(() => {
+    if (!probeProviders) setUnconnected(EMPTY_UNCONNECTED);
+  }, [probeProviders]);
+  const shown = sidebarUsageNeedsAttention(accounts, pinned) || unconnected.length > 0;
   return (
     <>
-      <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
-      <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly />
+      {probeProviders && <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />}
+      {shown && <SidebarUsageInner accounts={accounts} unconnected={unconnected} />}
     </>
   );
+}
+
+function SidebarUsageInner({ accounts, unconnected }: { accounts: UsageAccount[]; unconnected: readonly UnconnectedProvider[] }) {
+  return <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly />;
 }

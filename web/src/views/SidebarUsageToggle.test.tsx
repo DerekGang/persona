@@ -183,6 +183,15 @@ describe("sidebar usage card setting", () => {
     expect(document.body.textContent).toContain(t("usage.connect_action"));
   });
 
+  it("probes and shows unconnected providers when there is no quota account", async () => {
+    accounts = [];
+    await act(async () => root.render(<SidebarUsage />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+    expect(host.querySelector('[data-usage-unconnected="claude"]')).not.toBeNull();
+    expect(host.textContent).toContain(t("usage.not_connected"));
+  });
+
   it("is gone once the setting is off, and back when it is turned on", async () => {
     await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
     const sw = () => host.querySelector<HTMLElement>("[role=switch]")!;
