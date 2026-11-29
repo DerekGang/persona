@@ -192,6 +192,18 @@ describe("sidebar usage card setting", () => {
     expect(host.textContent).toContain(t("usage.not_connected"));
   });
 
+  it("keeps unconnected providers in the popover when quota accounts exist", async () => {
+    accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 86 }] }];
+    await act(async () => root.render(<SidebarUsage />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const strip = host.querySelector<HTMLButtonElement>("[data-usage-bars] button")!;
+    await act(async () => strip.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const popover = document.body.querySelector("[data-usage-popover]")!;
+    expect(popover.textContent).toContain("Claude Code");
+    expect(popover.textContent).toContain(t("usage.connect_action"));
+  });
+
   it("is gone once the setting is off, and back when it is turned on", async () => {
     await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
     const sw = () => host.querySelector<HTMLElement>("[role=switch]")!;

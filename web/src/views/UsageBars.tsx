@@ -139,14 +139,11 @@ function SidebarUsageShown() {
   const accounts = useUsageWindows();
   const pinned = usePinnedUsageAccounts();
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
-  const probeProviders = liveAccounts(accounts).length === 0;
-  useEffect(() => {
-    if (!probeProviders) setUnconnected(EMPTY_UNCONNECTED);
-  }, [probeProviders]);
-  const shown = sidebarUsageNeedsAttention(accounts, pinned) || unconnected.length > 0;
+  const hasLiveAccounts = liveAccounts(accounts).length > 0;
+  const shown = sidebarUsageNeedsAttention(accounts, pinned) || (!hasLiveAccounts && unconnected.length > 0);
   return (
     <>
-      {probeProviders && <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />}
+      <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
       {shown && <SidebarUsageInner accounts={accounts} unconnected={unconnected} />}
     </>
   );
