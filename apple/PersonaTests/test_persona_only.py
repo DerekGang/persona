@@ -398,6 +398,67 @@ class PersonaOnlyTests(unittest.TestCase):
         for language in ["en", "zh-Hans", "ja"]:
             self.assertEqual(localized[language]["stringUnit"]["value"], "Persona")
 
+    def test_model_agnostic_assistant_copy_names_persona(self):
+        catalog = json.loads(source("Shared/Localization/Localizable.xcstrings"))["strings"]
+        generic_keys = {
+            "Ask Claude [Mail Views c931e0]",
+            "%lld queued · Claude will handle them in order",
+            "Let Claude send you local notifications",
+            "Rewind timed out: Claude on the computer didn't respond as expected",
+            "Tell Claude what to change…",
+            "This is demo mode: your message didn't actually reach a computer, and the agents here are sample data. Once you connect your own hub, Claude carries on on that computer.",
+            "What do you want to say to Claude?",
+        }
+        for key in generic_keys:
+            self.assertNotIn(key, catalog)
+        for key in {
+            "Claude Has a Question",
+            "Persona Has a Question",
+            "Ask Persona [Mail Views c931e0]",
+            "%lld queued · Persona will handle them in order",
+            "Let Persona send you local notifications",
+            "Rewind timed out: Persona on the computer didn't respond as expected",
+            "This is demo mode: your message didn't actually reach a computer, and the agents here are sample data. Once you connect your own hub, Persona carries on on that computer.",
+            "What do you want to say to the Agent?",
+        }:
+            self.assertIn(key, catalog)
+
+        for path in ["Persona/Resources/InfoPlist.xcstrings", "Vision/Resources/InfoPlist.xcstrings"]:
+            strings = json.loads(source(path))["strings"]
+            for key, entry in strings.items():
+                for language, localization in entry.get("localizations", {}).items():
+                    value = localization.get("stringUnit", {}).get("value", "")
+                    self.assertNotIn("Claude", value, f"{path} {key} {language}")
+        for path in ["Persona/Resources/Info.plist", "Vision/Resources/Info.plist"]:
+            self.assertNotIn("Claude", source(path), path)
+
+        shortcuts = json.loads(source("Persona/Intents/AppShortcuts.xcstrings"))["strings"]
+        for key, entry in shortcuts.items():
+            for language, localization in entry.get("localizations", {}).items():
+                value = localization.get("stringUnit", {}).get("value", "")
+                self.assertNotIn("Claude", value, f"AppShortcuts.xcstrings {key} {language}")
+
+        # Runtime- and provider-specific copy remains available.
+        for key in ["Claude Code Settings", "Claude background", "Claude desktop app", "Claude in a terminal"]:
+            self.assertIn(key, catalog)
+
+        stale_sources = {
+            "Persona/Views/Settings/SettingsView.swift": ["Claude can read the data you turn on"],
+            "Persona/Views/Interactions/InteractionViews.swift": ['agentName ?? "Claude"'],
+            "Persona/Views/Mail/MailViews.swift": ["Ask Claude [Mail Views"],
+            "Persona/PhoneTools/PhoneTool.swift": ["Let Claude send you local notifications"],
+            "Persona/Views/Chat/Rewind.swift": ["Rewind timed out: Claude on the computer"],
+            "Persona/App/DemoHub.swift": ["Once you connect your own hub, Claude carries on"],
+            "Persona/Intents/PersonaShortcuts.swift": ["Ask Claude in", "Ask Claude with", "ask Claude", "Quick question for Claude"],
+            "Persona/Intents/AskClaudeIntent.swift": ["Ask Claude [", "What do you want to say to Claude?"],
+        }
+        for path, phrases in stale_sources.items():
+            text = source(path)
+            for phrase in phrases:
+                self.assertNotIn(phrase, text, f"{path} still has {phrase!r}")
+        interactions = source("Persona/Views/Interactions/InteractionViews.swift")
+        self.assertIn('if kind == .question, agent == "claude"', interactions)
+
     def test_agent_preset_strings_have_all_native_languages(self):
         # #2225: New Agent's Preset row and the plan card's "Preset <name>" chip.
         catalog = json.loads(source("Shared/Localization/Localizable.xcstrings"))
