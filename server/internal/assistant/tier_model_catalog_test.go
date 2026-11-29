@@ -128,3 +128,20 @@ func TestTierContinuationKeepsItsCandidateWhenAlternativesAreRejected(t *testing
 		t.Fatalf("continuation did not keep its usable candidate: %+v", pick)
 	}
 }
+
+func TestTierContinuationMatchesAResolvedModelSpelling(t *testing.T) {
+	s, f := pickerService(t, map[string]ModelTier{
+		"dev": {Launcher: "fast", Model: "m0[1m]", Candidates: []TierCandidate{
+			{Launcher: "fast", Model: "m0[1m]"}, {Launcher: "claude", Model: "m1"},
+		}},
+	})
+	f.agentModels = map[string][]proto.AgentModel{"fast": {{ID: "m0"}}, "claude": {{ID: "m1"}}}
+	keep := &tierKeep{Prev: TaskDispatch{Tier: "dev", Candidate: 0, Of: 2, Launcher: "fast", Model: "m0", Reason: dispatchFirst}}
+	pick, err := s.pickTierCandidate(context.Background(), "dev", tierFacts{Machine: "server", Keep: keep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pick.Candidate != 0 || pick.Reason != dispatchKept || pick.Tier.Model != "m0" {
+		t.Fatalf("a resolved spelling stopped the continuation from keeping its candidate: %+v", pick)
+	}
+}

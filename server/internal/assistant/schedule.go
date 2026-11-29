@@ -2078,6 +2078,13 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 // (r.of before the task's LastRun): runs record when they end, and a slow one — an assistant that takes a minute to
 // give up — must not overwrite the status of the run or skip that came after it (#556).
 func (s *Service) recordRun(r ScheduleRun) string {
+	id, _ := s.recordRunResult(r)
+	return id
+}
+
+// recordRunResult is recordRun with whether this run's own streak notice was handled. A caller that already told the
+// user through the streak must not queue a second generic failure notice for the same run (#17289).
+func (s *Service) recordRunResult(r ScheduleRun) (string, bool) {
 	if r.TodoProgress != nil && (r.Status == runSkipped || r.Status == runFailed && r.SessionID == "") {
 		r.TodoProgress = &ScheduleTodoAssessment{TodoID: r.TodoProgress.TodoID, State: "not_run", Reason: r.Error}
 	}
@@ -2087,7 +2094,7 @@ func (s *Service) recordRun(r ScheduleRun) string {
 	sc, err := s.lockedSchedule(context.Background())
 	if err != nil {
 		s.logf("schedule run %s %s not recorded: %v", r.Kind, r.RefID, err)
-		return ""
+		return "", false
 	}
 	sc.runs = append(sc.runs, r)
 	if len(sc.runs) > maxRuns {
@@ -2122,10 +2129,11 @@ func (s *Service) recordRun(r ScheduleRun) string {
 	sc.mu.Unlock()
 	s.snapshotOld() // the routines' last outcomes in it changed
 	s.broadcastSchedule()
+	handled := false
 	if streak {
-		s.pushStreak(streakTask, streakN, r)
+		handled = s.pushStreak(streakTask, streakN, r)
 	}
-	return r.ID
+	return r.ID, handled
 }
 
 // updateRun rewrites a recorded run's outcome (a run that was sent but whose turn ended in an API error) and the

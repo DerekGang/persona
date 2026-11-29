@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A continuation keeps its candidate (docs/assistant/model-profiles.md "Continuations keep the candidate"): the
@@ -80,7 +81,15 @@ type tierKeep struct {
 // keepIndex is the candidate of list the previous dispatch ran on (its launcher and model, the same position first);
 // -1 when it is no longer listed.
 func keepIndex(list []TierCandidate, prev TaskDispatch) int {
-	same := func(c TierCandidate) bool { return c.Launcher == prev.Launcher && c.Model == prev.Model }
+	same := func(c TierCandidate) bool {
+		if c.Launcher != prev.Launcher {
+			return false
+		}
+		// A dispatch records the launcher's resolved spelling; the tier keeps the configured alias/echo. Compare
+		// through the launcher's own model identity, but keep an exact empty-model match.
+		return c.Model == prev.Model ||
+			(c.Model != "" && prev.Model != "" && proto.SameLauncherModel(c.Model, prev.Model))
+	}
 	if prev.Candidate >= 0 && prev.Candidate < len(list) && same(list[prev.Candidate]) {
 		return prev.Candidate
 	}

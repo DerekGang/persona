@@ -244,6 +244,32 @@ func TestFailureNoticeConfirmsPreDispatchFailureOnce(t *testing.T) {
 	}
 }
 
+func TestPreDispatchFailureCoveredByTheStreakDoesNotDuplicate(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setLocale(string(i18n.En))
+	s := newStorelessService(t, f)
+	s.runRetry = time.Millisecond
+	f.failAssistant = errors.New("machine is offline")
+	task := Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: repeatInterval, EveryMinutes: 30,
+		At: time.Now().Add(-time.Minute), Enabled: true, MachineID: "server"}
+	setTasks(s, task)
+	for i := 0; i < streakLimit-1; i++ {
+		s.recordRun(ScheduleRun{Kind: "routine", RefID: "p", Title: "Patrol", Status: runFailed, Error: "machine is offline",
+			At: time.Now().Add(-time.Duration(i+1) * time.Minute)})
+	}
+	if p := f.pushed(); len(p) != 0 {
+		t.Fatalf("the first two failures are the history's business: %+v", p)
+	}
+	if _, err := runNow(t, s, "p"); err == nil {
+		t.Fatal("the pre-dispatch failure reported success")
+	}
+	p := f.pushed()
+	streakTitle := i18n.T(i18n.En, "assistant-schedule.streak", i18n.Args{"name": "Patrol", "count": streakLimit})
+	if len(p) != 1 || p[0].Title != streakTitle {
+		t.Fatalf("the third failure got both a streak and a generic failure notice: %+v", p)
+	}
+}
+
 func TestFailureNoticesSurviveARestart(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.setLocale(string(i18n.En))
