@@ -126,6 +126,49 @@ func TestFailureAndRecoveryNoticesUseTheTaskOriginMachine(t *testing.T) {
 	}
 }
 
+func TestScheduleFailurePushRedactsTaskName(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		facts bool
+		src   string
+	}{
+		{name: "owner failure", src: cardScheduleFailed},
+		{name: "default push", facts: true, src: cardBriefFallback},
+		{name: "recovery", src: cardScheduleRecovered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			f.setLocale(string(i18n.En))
+			s := newStorelessService(t, f)
+			setSettings(t, s, func(v *Settings) { v.Main = "" })
+			task := Task{ID: "p", Title: "private diagnosis", Prompt: "go", Repeat: repeatInterval,
+				EveryMinutes: 30, Enabled: true, Facts: tc.facts, Space: "unknown-sensitive"}
+			run := ScheduleRun{ID: "run", RefID: "p", Title: task.Title, Status: runFailed,
+				SessionID: "run-session", MachineID: "server"}
+			if tc.src == cardScheduleRecovered {
+				s.deliverScheduleFailure(t.Context(), task, run, nil, "raw title", "body", tc.src)
+			} else {
+				s.notifyScheduleFailed(t.Context(), task, run, nil, "body")
+			}
+			p := f.pushed()
+			if len(p) != 1 {
+				t.Fatalf("push count = %d: %+v", len(p), p)
+			}
+			if strings.Contains(p[0].Title, task.Title) {
+				t.Fatalf("the push title leaked the task name: %q", p[0].Title)
+			}
+			safeName := i18n.T(i18n.En, "assistant-health.sensitive_notice_title")
+			want := i18n.T(i18n.En, "assistant-schedule.run_failed", i18n.Args{"name": safeName})
+			if tc.src == cardScheduleRecovered {
+				want = i18n.T(i18n.En, "assistant-schedule.run_recovered", i18n.Args{"name": safeName})
+			}
+			if p[0].Title != want {
+				t.Fatalf("push title = %q, want %q", p[0].Title, want)
+			}
+		})
+	}
+}
+
 func TestRunTaskFailureNoticeKeepsOriginAcrossDispatchMutations(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

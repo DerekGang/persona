@@ -2559,6 +2559,7 @@ func (s *Service) deliverScheduleFailure(ctx context.Context, t Task, run Schedu
 	// the lock screen does not name a task whose push says something sensitive (usage.go, scene 4)
 	if s.exitPolicy(ctx, name+"\n"+body, run.SessionID, t.Space).Redact {
 		name, _ = s.redactedNotice(ctx, l, t.Space)
+		title = i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name})
 	}
 	n := Notification{
 		SessionID: run.SessionID,
