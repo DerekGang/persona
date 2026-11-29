@@ -225,6 +225,55 @@ func TestClaudeDiscoveryOmitsExpiredTemporaryRoots(t *testing.T) {
 	}
 }
 
+// A temporary root first hidden by a complete scan becomes live on the next discovery inside the 30-second refresh
+// window. Both discovery and the settings list must force a new scan instead of reusing either stale snapshot.
+func TestClaudeDiscoveryRefreshesBeforeHidingTemporaryRoot(t *testing.T) {
+	n, _, tempRoot := temporaryClaudeDiscoveryNode(t)
+	root := claudeRoot(t, filepath.Join(tempRoot, "restarted"))
+	n.setKnownClaudeDirsWithExplicit([]string{root}, &[]string{})
+	scans, live := 0, false
+	n.cdirs.scan = nil
+	n.cdirs.scanChecked = func() (map[int]procEnv, bool) {
+		scans++
+		if live {
+			return map[int]procEnv{4242: {ConfigDir: root}}, true
+		}
+		return nil, true
+	}
+	n.cdirs.scanned = time.Time{}
+	if !n.refreshClaudeDirs() {
+		t.Fatal("initial scan did not run")
+	}
+	if scans != 1 {
+		t.Fatalf("initial scans %d, want 1", scans)
+	}
+	listed := func() (bool, int) {
+		for _, dir := range n.listClaudeDirs() {
+			if sameDir(dir.Path, root) {
+				return true, dir.Running
+			}
+		}
+		return false, 0
+	}
+	if got := n.discoverClaudeDirs(filepath.EvalSymlinks); slices.Contains(got, root) {
+		t.Fatalf("expired temporary root retained: %v", got)
+	}
+	if scans != 2 {
+		t.Fatalf("discovery used the 30-second scan cache: scans %d", scans)
+	}
+	if ok, _ := listed(); ok {
+		t.Fatal("settings list retained a root discovery hid")
+	}
+
+	live = true // the process starts after the first complete empty scan, inside claudeScanEvery
+	if got := n.discoverClaudeDirs(filepath.EvalSymlinks); !slices.Contains(got, root) {
+		t.Fatalf("new live temporary root hidden by the previous scan: %v (scans %d)", got, scans)
+	}
+	if ok, running := listed(); !ok || running != 1 {
+		t.Fatalf("settings list live root: present %v, running %d (scans %d)", ok, running, scans)
+	}
+}
+
 // A live claude naming the root through a symlink keeps it, as does an explicit configuration that uses the alias.
 func TestClaudeDiscoveryKeepsLiveAndExplicitTemporaryAliases(t *testing.T) {
 	for _, tc := range []struct {
