@@ -74,12 +74,17 @@ func TestConversationSwitchPreparesClaudeInAssistantProfile(t *testing.T) {
 
 func TestConversationSwitchPreservesExplicitConfigDir(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		binding string
-		request string
+		name     string
+		op       string
+		binding  string
+		launcher string
+		engine   string
+		request  string
+		want     string
 	}{
-		{name: "explicit legacy beside default binding", request: assistantConfigDirLegacy},
-		{name: "explicit default beside legacy binding", binding: assistantConfigDirLegacy, request: "default"},
+		{name: "explicit legacy beside default binding", op: "explicit-config-legacy", launcher: "claude", engine: "claude", request: assistantConfigDirLegacy, want: assistantConfigDirLegacy},
+		{name: "explicit default beside legacy binding", op: "explicit-config-default", binding: assistantConfigDirLegacy, launcher: "claude", engine: "claude", request: "default", want: "default"},
+		{name: "runtime drops explicit profile", op: "explicit-config-runtime", launcher: "claude-runtime", engine: "claude|runtime:runtime-other", request: assistantConfigDirLegacy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newConversationSwitchTestRig(t)
@@ -87,18 +92,26 @@ func TestConversationSwitchPreservesExplicitConfigDir(t *testing.T) {
 			r.f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
 				var p map[string]any
 				_ = json.Unmarshal(raw, &p)
-				return segmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
+				return segmentTarget{Registered: true, Engine: tc.engine, SupervisionPolicy: true, Prepare: true}, nil
 			})
 
-			code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost,
-				"/api/v1/assistant/conversation-switches", "",
-				`{"conversation_ids":["fresh-chat"],"launcher":"claude","model":"new-model","config_dir":"`+tc.request+`"}`)
-			started := conversationSwitchTestDecode(t, code, raw)
-			report := conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
-			item := conversationSwitchTestItemFor(t, report, "fresh-chat")
-			prepare := conversationSwitchTestPreparationFor(t, r, item)
-			if got := prepare["config_dir"]; got != tc.request {
-				t.Fatalf("prepare config_dir = %v, want explicit %q; params=%+v", got, tc.request, prepare)
+			p := logicalSwitchRequest{
+				OperationID: tc.op, ExpectedEpoch: 1, MachineID: "server",
+				Launcher: tc.launcher, Model: "new-model", ConfigDir: tc.request,
+			}
+			if _, err := r.s.beginLogicalSwitch(t.Context(), "server", "fresh-chat", p); err != nil {
+				t.Fatal(err)
+			}
+			sw, err := r.d.ConversationSwitch(t.Context(), "server", "fresh-chat", p.OperationID)
+			if err != nil || sw == nil {
+				t.Fatalf("stored switch: %+v %v", sw, err)
+			}
+			var stored logicalSwitchRequest
+			if err := json.Unmarshal(sw.Request, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.ConfigDir != tc.want {
+				t.Fatalf("stored config_dir = %q, want %q", stored.ConfigDir, tc.want)
 			}
 		})
 	}

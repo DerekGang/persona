@@ -904,11 +904,11 @@ func (s *Service) isZeroTurnEmptyTail(ctx context.Context, c *db.LogicalConversa
 // Runtime/external Claude adapters reject config_dir; sending one there would turn a valid
 // switch into a prepare failure.
 func (s *Service) conversationSwitchConfigDir(ctx context.Context, engine, requested string) (string, error) {
-	if requested != "" {
-		return requested, nil
-	}
 	if engine != "claude" {
 		return "", nil
+	}
+	if requested != "" {
+		return requested, nil
 	}
 	binding, err := s.resolveModel(ctx, "assistant")
 	if err != nil {
