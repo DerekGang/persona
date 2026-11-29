@@ -179,6 +179,12 @@ describe("which accounts show", () => {
     expect(accounts.filter(sidebarUsageAccountNeedsAttention).map((a) => a.id)).toEqual(["degraded"]);
     expect(sidebarUsageNeedsAttention(accounts, [], NOW)).toBe(true);
   });
+  it("keeps explicitly pinned rows visible even when their quota is calm", () => {
+    const calm = account("calm", 20);
+    const calmer = account("calmer", 10);
+    expect(selectSidebarUsageItems([calm, calmer], ["calm"], true).items.map((item) => item.account.id)).toEqual(["calm"]);
+    expect(sidebarUsageNeedsAttention([calm, calmer], ["calm"], NOW)).toBe(true);
+  });
   it("keeps tied sidebar percentages in provider and ID order across polls", () => {
     const first = [
       account("third", 38.1),

@@ -502,7 +502,8 @@ export function sidebarUsageNeedsAttention(
   now = Date.now(),
 ): boolean {
   const live = liveAccounts(accounts, now);
-  const { items } = selectSidebarUsageItems(live, pinnedIds, true);
+  const { items, custom } = selectSidebarUsageItems(live, pinnedIds, true);
+  if (custom && items.length > 0) return true;
   if (items.some((item) => {
     const a = item.account;
     if (item.kind === "balance") {
