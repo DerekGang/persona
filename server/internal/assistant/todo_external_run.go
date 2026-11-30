@@ -230,6 +230,8 @@ func externalRunRouteError(w http.ResponseWriter, err error) {
 		apierr.Write(w, http.StatusNotFound, err)
 	case errors.Is(err, db.ErrTodoCompleted):
 		apierr.WriteCode(w, http.StatusConflict, "todo_closed", err)
+	case errors.Is(err, db.ErrTodoExternalRunLinked):
+		apierr.WriteCode(w, http.StatusConflict, "external_run_linked", err)
 	case errors.Is(err, errTodoExternalRunLinked):
 		apierr.WriteCode(w, http.StatusConflict, "external_run_linked", err)
 	case errors.Is(err, errTodoExternalRunStale):

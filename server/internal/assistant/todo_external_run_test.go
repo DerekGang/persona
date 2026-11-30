@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 type externalRunList struct {
@@ -175,6 +177,9 @@ func TestTodoExternalRunV2GateAndTool(t *testing.T) {
 	if !externalRunToolAdvertised(t, s) {
 		t.Fatal("todo_external_run is not advertised with todos_v2")
 	}
+	if !reservedCoreToolNames()["todo_external_run"] {
+		t.Fatal("todo_external_run is not reserved from module tools")
+	}
 	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	if out, bad := tool(t, s, "todo_external_run", map[string]any{
 		"id": todo.ID, "action": "link", "source": "workflow", "run_id": "run-tool",
@@ -190,6 +195,14 @@ func TestTodoExternalRunV2GateAndTool(t *testing.T) {
 	}
 	if got := todoNow(s, todo.ID); got.ExternalRun != nil || got.ID == "" {
 		t.Fatalf("tool unlink changed the to-do: %+v", got)
+	}
+}
+
+func TestTodoExternalRunDBConflictIs409(t *testing.T) {
+	w := httptest.NewRecorder()
+	externalRunRouteError(w, db.ErrTodoExternalRunLinked)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"external_run_linked"`) {
+		t.Fatalf("database conflict = %d %s", w.Code, w.Body.String())
 	}
 }
 
