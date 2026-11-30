@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -151,6 +152,9 @@ func triageStatus(t Todo, look triageLookup, now time.Time) string {
 	if t.DoneAt != nil {
 		return "done"
 	}
+	if externalRunActive(t.ExternalRun) {
+		return "working"
+	}
 	var active []TodoAgent
 	for _, a := range triageAgents(t) {
 		if a.ReleasedAt == nil {
@@ -158,6 +162,14 @@ func triageStatus(t Todo, look triageLookup, now time.Time) string {
 		}
 	}
 	if len(active) == 0 {
+		if t.ExternalRun != nil {
+			switch t.ExternalRun.Status {
+			case assistantwire.TodoExternalRunStatusDone:
+				return "unread"
+			case assistantwire.TodoExternalRunStatusFailed, assistantwire.TodoExternalRunStatusCancelled:
+				return "follow_up"
+			}
+		}
 		if t.Responsible != nil {
 			return "follow_up"
 		}
@@ -287,6 +299,9 @@ func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time) t
 	}
 	if t.Ask != nil {
 		last = later(last, &t.Ask.AskedAt)
+	}
+	if t.ExternalRun != nil {
+		last = later(last, &t.ExternalRun.UpdatedAt)
 	}
 	last = later(last, &restoredAt)
 	for _, a := range triageAgents(t.Todo) {
@@ -428,7 +443,7 @@ func triageShelvable(t Todo, now time.Time, loc *time.Location) bool {
 	if due, ok := triageDueBy(t, loc); ok && !due.Before(now) {
 		return false
 	}
-	return len(triageAgents(t)) > 0 || t.Origin != ""
+	return len(triageAgents(t)) > 0 || t.Origin != "" || t.ExternalRun != nil
 }
 
 // triageTodo places one to-do by the SOP's decision table, first match wins (docs/assistant/todo-status-sop.md). Seen
@@ -436,6 +451,9 @@ func triageShelvable(t Todo, now time.Time, loc *time.Location) bool {
 // restoredAt is a restore from Shelved (zero on the hub: restores are kept on each device); loc is the user's zone, for
 // a due day; superseded: a failed start whose row's work really finished (triageSupersededFailedStarts, #3713).
 func triageExecuting(t Todo, look triageLookup) bool {
+	if externalRunActive(t.ExternalRun) {
+		return true
+	}
 	if look == nil {
 		return false
 	}
