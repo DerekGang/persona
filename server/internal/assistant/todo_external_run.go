@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,7 +184,7 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 	}
 	s.todos.writing.Unlock()
 	s.todoRowSet(ctx, doneKeys)
-	if signal.Key != "" && s.externalRunFollowUpCurrent(ctx, signal) {
+	if signal.Key != "" && s.externalRunFollowUpCurrent(signal) && !s.externalRunFollowUpPaused(ctx, signal) {
 		s.signal(signal)
 	}
 	if st == nil || normalized.Status == assistantwire.TodoExternalRunStatusDone {
@@ -333,13 +334,23 @@ func externalRunFailureSignal(t Todo, run assistantwire.TodoExternalRun) (superv
 	}, true
 }
 
-func (s *Service) externalRunFollowUpCurrent(ctx context.Context, g superviseSignal) bool {
+func (s *Service) externalRunFollowUpCurrent(g superviseSignal) bool {
 	t, ok := s.todoNow(g.Todo)
-	if !ok || t.ExternalRun == nil || !s.settings(ctx).todosV2On() || s.reporterStopped(ctx, t.Origin) {
+	if !ok || t.ExternalRun == nil {
 		return false
 	}
 	run, ok := externalRunFailureSignal(t, *t.ExternalRun)
 	return ok && g.Key == run.Key && g.Detail == run.Detail
+}
+
+func (s *Service) externalRunFollowUpPaused(ctx context.Context, g superviseSignal) bool {
+	if !slices.ContainsFunc(g.Deliveries, func(key todoruntime.Key) bool {
+		return key.Purpose() == todoruntime.ExternalRunFollowUp()
+	}) {
+		return false
+	}
+	t, ok := s.todoNow(g.Todo)
+	return !s.settings(ctx).todosV2On() || ok && s.reporterStopped(ctx, t.Origin)
 }
 
 func externalRunNotice(run assistantwire.TodoExternalRun) string {

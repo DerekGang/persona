@@ -47,12 +47,9 @@ func externalRunFollowUpFixture(t *testing.T, store Store) (*Service, Todo, time
 	s, _, _ := briefServiceOn(t, store, "Run the release checks")
 	holdDigest(s)
 	setTodosV2Enabled(t, s, true)
-	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Release"}); bad {
-		t.Fatal(out)
-	}
-	todo, ok := todoByTitle(s, "Release")
-	if !ok {
-		t.Fatal("to-do was not created")
+	todo, err := s.createTodo(t.Context(), "Release", "", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := s.superviseTodo(t.Context(), todo.ID, "conv1", []string{"release checks complete"}, 30); err != nil {
 		t.Fatal(err)
@@ -123,6 +120,70 @@ func TestTodoExternalRunFollowUpSurvivesRelayFailure(t *testing.T) {
 			}
 			if live, err := restarted.todoSignalLive(t.Context(), g); err != nil || live {
 				t.Fatalf("the detached run can still be delivered: live=%t err=%v", live, err)
+			}
+		})
+	}
+}
+
+func TestTodoExternalRunFollowUpWaitsThroughPause(t *testing.T) {
+	for _, pause := range []string{"reporter stopped", "todos v2 disabled"} {
+		t.Run(pause, func(t *testing.T) {
+			ctx := t.Context()
+			store := &externalRunRelayFault{DB: todoTestDB(t)}
+			s, todo, at := externalRunFollowUpFixture(t, store)
+			store.blocked.Store(true)
+			route := "/api/v1/todos/" + todo.ID + "/external-run"
+			body := externalRunBody("workflow", "run-follow-up", assistantwire.TodoExternalRunStatusFailed, at.Add(time.Second))
+			if w := serve(s, http.MethodPut, route, body); w.Code != http.StatusOK || !store.hit.Load() {
+				t.Fatalf("terminal PUT: %d %s, relay fault was hit: %t", w.Code, w.Body.String(), store.hit.Load())
+			}
+			current := todoNow(s, todo.ID)
+			if current.ExternalRun == nil {
+				t.Fatal("the terminal binding was not committed")
+			}
+			g, ok := externalRunFailureSignal(current, *current.ExternalRun)
+			if !ok {
+				t.Fatal("the failed run has no follow-up")
+			}
+			key := todoruntime.NewKey(todo.ID, g.Key, todoruntime.ExternalRunFollowUp())
+			requireTodoDeliveryState(t, s, key, todoruntime.Queued())
+
+			if pause == "reporter stopped" {
+				s.markReporter(ctx, "server", todo.Origin)
+				if w := serve(s, http.MethodPost, "/api/v1/assistant/conversations/"+todo.Origin+"/stop", ""); w.Code != http.StatusOK {
+					t.Fatalf("stop: %d %s", w.Code, w.Body.String())
+				}
+			} else {
+				setTodosV2Enabled(t, s, false)
+			}
+			simulateSupervisionRestart(t, s)
+			store.blocked.Store(false)
+			restarted, _, _ := briefServiceOn(t, store, "Resume the release")
+			holdDigest(restarted)
+			// The fake hub seeds fresh settings on construction; restore the flag for this pause.
+			setTodosV2Enabled(t, restarted, pause == "reporter stopped")
+			if pause == "reporter stopped" && !restarted.reporterStopped(ctx, todo.Origin) {
+				t.Fatal("the reporting conversation did not stay stopped across restart")
+			}
+			if err := restarted.replayTodoOutbox(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireTodoDeliveryState(t, restarted, key, todoruntime.Queued())
+			if _, found := storedSupervisePending(t, restarted)[g.id()]; found {
+				t.Fatal("the follow-up reached the relay while paused")
+			}
+
+			if pause == "reporter stopped" {
+				restarted.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: todo.Origin})
+			} else {
+				setTodosV2Enabled(t, restarted, true)
+			}
+			if err := restarted.replayTodoOutbox(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if pending, found := storedSupervisePending(t, restarted)[g.id()]; !found ||
+				pending.Key != g.Key || len(pending.Deliveries) != 1 || pending.Deliveries[0] != key {
+				t.Fatalf("the original follow-up did not resume: %+v", pending)
 			}
 		})
 	}
