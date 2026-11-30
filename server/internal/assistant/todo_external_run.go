@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -129,6 +130,10 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 		s.todos.writing.Unlock()
 		return formatTodo(out), false, err
 	}
+	var followUpTodo Todo
+	if externalRunTerminal(&normalized) && normalized.Status != assistantwire.TodoExternalRunStatusDone {
+		followUpTodo = copyTodoLocked(current)
+	}
 	s.todos.mu.RUnlock()
 	now := time.Now().UTC()
 	if normalized.Status == assistantwire.TodoExternalRunStatusDone && s.settings(ctx).todosV2On() {
@@ -145,10 +150,17 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 	}
 	var out Todo
 	var doneKeys [][2]string
-	if st := s.todoDB(); st != nil {
+	var signal superviseSignal
+	st := s.todoDB()
+	if st != nil {
 		var row *db.TodoRow
-		if normalized.Status == assistantwire.TodoExternalRunStatusDone {
-			row, err = st.CompareAndSetTodoExternalRun(ctx, id, db.TodoExternalRunReview{Prior: before, Next: normalized}, now)
+		if externalRunTerminal(&normalized) {
+			var wake *db.TodoExternalRunFollowUp
+			signal, wake, err = s.prepareExternalRunFollowUp(ctx, followUpTodo, normalized, now)
+			if err != nil {
+				return s.externalRunWriteFailed(ctx, id, err)
+			}
+			row, err = st.CompareAndSetTodoExternalRun(ctx, id, db.TodoExternalRunReview{Prior: before, Next: normalized}, now, wake)
 		} else {
 			row, err = st.SetTodoExternalRun(ctx, id, normalized, now)
 		}
@@ -171,8 +183,29 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 	}
 	s.todos.writing.Unlock()
 	s.todoRowSet(ctx, doneKeys)
-	s.externalRunTerminalNotice(ctx, out, before, normalized)
+	if signal.Key != "" && s.externalRunFollowUpCurrent(ctx, signal) {
+		s.signal(signal)
+	}
+	if st == nil || normalized.Status == assistantwire.TodoExternalRunStatusDone {
+		s.externalRunTerminalNotice(ctx, out, before, normalized)
+	}
 	return out, true, nil
+}
+
+// prepareExternalRunFollowUp builds the delivery edit before the external binding is committed.
+func (s *Service) prepareExternalRunFollowUp(ctx context.Context, t Todo, run assistantwire.TodoExternalRun, at time.Time) (superviseSignal, *db.TodoExternalRunFollowUp, error) {
+	g, ok := externalRunFailureSignal(t, run)
+	if !ok || !s.settings(ctx).todosV2On() || !s.supervisionAllowed(ctx, g) || s.reporterStopped(ctx, t.Origin) {
+		return superviseSignal{}, nil, nil
+	}
+	key := todoruntime.NewKey(t.ID, g.Key, todoruntime.ExternalRunFollowUp())
+	g.At = at
+	g.Deliveries = []todoruntime.Key{key}
+	setting, edit, err := todoruntime.PrepareEnqueue(key, g)
+	if err != nil {
+		return superviseSignal{}, nil, err
+	}
+	return g, &db.TodoExternalRunFollowUp{SettingKey: setting, Edit: edit}, nil
 }
 
 // externalRunWriteFailed refreshes a rejected snapshot while the caller still holds todos.writing.
@@ -273,22 +306,40 @@ func (s *Service) externalRunTerminalNotice(ctx context.Context, t Todo, before 
 		current.ExternalRun == nil || *current.ExternalRun != after {
 		return
 	}
-	detail := externalRunNotice(after)
 	if after.Status == assistantwire.TodoExternalRunStatusDone {
 		if current.Supervision.State == reviewPending {
-			s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(current.Supervision), Detail: detail})
+			s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(current.Supervision), Detail: externalRunNotice(after)})
 		}
 		return
 	}
-	switch current.Supervision.state(current) {
-	case reviewAccepted, reviewCancelled, reviewNeedsUser, reviewUserCheck, reviewPending:
-		return
+	if g, ok := externalRunFailureSignal(current, after); ok {
+		s.signal(g)
 	}
-	s.signal(superviseSignal{
+}
+
+func externalRunFailureSignal(t Todo, run assistantwire.TodoExternalRun) (superviseSignal, bool) {
+	if !externalRunTerminal(&run) || run.Status == assistantwire.TodoExternalRunStatusDone ||
+		t.DoneAt != nil || t.Supervision == nil || t.Supervision.Supervisor == "" {
+		return superviseSignal{}, false
+	}
+	switch t.Supervision.state(t) {
+	case reviewAccepted, reviewCancelled, reviewNeedsUser, reviewUserCheck, reviewPending:
+		return superviseSignal{}, false
+	}
+	return superviseSignal{
 		Todo: t.ID, Kind: sigIdle,
-		Key:    fmt.Sprintf("external-run:%s/%s@%s:%s", after.Source, after.RunID, after.Status, after.UpdatedAt.UTC().Format(time.RFC3339Nano)),
-		Detail: detail,
-	})
+		Key:    fmt.Sprintf("external-run:%s/%s@%s:%s", run.Source, run.RunID, run.Status, run.UpdatedAt.UTC().Format(time.RFC3339Nano)),
+		Detail: externalRunNotice(run),
+	}, true
+}
+
+func (s *Service) externalRunFollowUpCurrent(ctx context.Context, g superviseSignal) bool {
+	t, ok := s.todoNow(g.Todo)
+	if !ok || t.ExternalRun == nil || !s.settings(ctx).todosV2On() || s.reporterStopped(ctx, t.Origin) {
+		return false
+	}
+	run, ok := externalRunFailureSignal(t, *t.ExternalRun)
+	return ok && g.Key == run.Key && g.Detail == run.Detail
 }
 
 func externalRunNotice(run assistantwire.TodoExternalRun) string {

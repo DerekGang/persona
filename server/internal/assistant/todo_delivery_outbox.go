@@ -106,6 +106,9 @@ func (s *Service) todoSignalLive(ctx context.Context, g superviseSignal) (bool, 
 		return false, errors.New("to-do delivery store unavailable")
 	}
 	for _, key := range g.Deliveries {
+		if key.Purpose() == todoruntime.ExternalRunFollowUp() && !s.externalRunFollowUpCurrent(ctx, g) {
+			continue
+		}
 		e, found, err := box.Lookup(ctx, key)
 		if err != nil {
 			return false, err
