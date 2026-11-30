@@ -193,7 +193,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		fmt.Fprintf(&b, "failed to start: %s\n", clip(oneLine(t.StartError), 200))
 	}
 	if t.ExternalRun != nil {
-		fmt.Fprintf(&b, "external run: %s/%s %s", t.ExternalRun.Source, clip(oneLine(t.ExternalRun.RunID), 160), t.ExternalRun.Status)
+		fmt.Fprintf(&b, "external run: %s/%s %s", t.ExternalRun.Source, clip(oneLine(string(t.ExternalRun.RunID)), 160), t.ExternalRun.Status)
 		if t.ExternalRun.Summary != "" {
 			fmt.Fprintf(&b, " — %s", clip(oneLine(t.ExternalRun.Summary), 200))
 		}
@@ -585,7 +585,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 	if complete && t.isConcern() {
 		return "", fmt.Errorf("%s is a concern: it closes only when you report its outcome to the user with concern_report", t.ID)
 	}
-	needsConfirm := todoHasWork(t)
+	needsConfirm := todoHasWork(t, s.settings(ctx).todosV2On())
 	if complete {
 		if err := s.taskCloseActivityError(ctx, t, now); err != nil {
 			return "", s.taskCloseToolError(ctx, err)
@@ -727,8 +727,8 @@ func todoHasAgents(t Todo) bool {
 }
 
 // todoHasWork: t is a task or agents work on it, so reopening it still confirms.
-func todoHasWork(t Todo) bool {
-	return t.Origin != "" || t.Supervision != nil || todoHasAgents(t) || externalRunActive(t.ExternalRun)
+func todoHasWork(t Todo, todosV2 bool) bool {
+	return t.Origin != "" || t.Supervision != nil || todoHasAgents(t) || todosV2 && externalRunActive(t.ExternalRun)
 }
 
 // todoCompleteCrossSession reports whether caller session self is completing a to-do owned or supervised
@@ -751,7 +751,7 @@ func (s *Service) todoCompleteNeedsConfirm(ctx context.Context, t Todo, self str
 	if todoCompleteCrossSession(t, self) {
 		return true
 	}
-	if externalRunActive(t.ExternalRun) {
+	if s.settings(ctx).todosV2On() && externalRunActive(t.ExternalRun) {
 		return true
 	}
 	return s.todoHasActiveAgents(ctx, t)
@@ -832,7 +832,7 @@ func todoLine(t Todo, now time.Time, loc *time.Location) string {
 		fmt.Fprintf(&b, " · responsible %s: %s", t.Responsible.Kind, clip(oneLine(t.Responsible.Name), 80))
 	}
 	if t.ExternalRun != nil {
-		fmt.Fprintf(&b, " · external run %s/%s %s", t.ExternalRun.Source, clip(oneLine(t.ExternalRun.RunID), 80), t.ExternalRun.Status)
+		fmt.Fprintf(&b, " · external run %s/%s %s", t.ExternalRun.Source, clip(oneLine(string(t.ExternalRun.RunID)), 80), t.ExternalRun.Status)
 	}
 	return b.String()
 }

@@ -8,6 +8,15 @@ export class TodoExternalRunWireDefects {
 }
 
 /**
+ * The opaque run identifier within source. It is passed through unchanged and compared case-sensitively.
+ */
+export type TodoExternalRunID = string;
+/** A TodoExternalRunID from its raw string. */
+export function todoExternalRunID(raw: string): TodoExternalRunID {
+  return raw;
+}
+
+/**
  * The run's observed state. running and waiting are active work; done, failed and cancelled are terminal. A terminal
  * run does not change again; a later attempt uses a new run_id. Closed: a client decodes a newer value as unknown and
  * counts it.
@@ -44,8 +53,7 @@ export interface TodoExternalRun {
    * The run's source, as a stable lowercase slug chosen by its adapter (for example workflow, ci or an extension id).
    */
   source: string;
-  /** The opaque run identifier within source. It is passed through unchanged and compared case-sensitively. */
-  run_id: string;
+  run_id: TodoExternalRunID;
   status: TodoExternalRunStatus;
   /** Optional one-line context from the runner, shown only on a to-do that carries the binding. */
   summary?: string;

@@ -3,9 +3,11 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,7 +23,7 @@ type externalRunList struct {
 	Counts assistantwire.TodoCounts `json:"counts"`
 }
 
-func externalRunBody(source, id string, status assistantwire.TodoExternalRunStatus, at time.Time) string {
+func externalRunBody(source string, id assistantwire.TodoExternalRunID, status assistantwire.TodoExternalRunStatus, at time.Time) string {
 	raw, _ := json.Marshal(assistantwire.TodoExternalRun{
 		Source: source, RunID: id, Status: status, Summary: "Release checks", UpdatedAt: at,
 	})
@@ -204,6 +206,123 @@ func TestTodoExternalRunDBConflictIs409(t *testing.T) {
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"external_run_linked"`) {
 		t.Fatalf("database conflict = %d %s", w.Code, w.Body.String())
 	}
+}
+
+func TestTodoExternalRunRollbackIgnoresRun(t *testing.T) {
+	s, _, _ := briefService(t, "Roll back the external-run feature")
+	setTodosV2Enabled(t, s, true)
+	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Rollback"}); bad {
+		t.Fatal(out)
+	}
+	todo, ok := todoByTitle(s, "Rollback")
+	if !ok {
+		t.Fatal("to-do was not created")
+	}
+	runAt := time.Now().UTC().Add(time.Hour)
+	if w := serve(s, http.MethodPut, "/api/v1/todos/"+todo.ID+"/external-run",
+		externalRunBody("workflow", "run-rollback", assistantwire.TodoExternalRunStatusRunning, runAt)); w.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", w.Code, w.Body.String())
+	}
+	got := todoNow(s, todo.ID)
+	setTodosV2Enabled(t, s, false)
+
+	list := listForExternalRun(t, s)
+	if len(list.Todos) != 1 || list.Todos[0].View.Section != assistantwire.TodoListSectionTodo || list.Counts.InProgress != 0 {
+		t.Fatalf("rolled-back projection = %+v", list)
+	}
+	if tr := triageTodo(listedTodo{Todo: got}, nil, time.Now(), time.Time{}, time.UTC, false); tr.Section != triageOther || tr.Rule != ruleRest {
+		t.Fatalf("rolled-back triage = %+v", tr)
+	}
+	if last := triageLastActivity(listedTodo{Todo: got}, nil, time.Time{}, false); last.Equal(runAt) {
+		t.Fatalf("legacy last activity used the external run: %v", last)
+	}
+	if last := triageLastActivity(listedTodo{Todo: got}, nil, time.Time{}, true); !last.Equal(runAt) {
+		t.Fatalf("v2 last activity ignored the external run: %v", last)
+	}
+	if todoHasWork(got, false) {
+		t.Fatal("rolled-back todoHasWork counted the external run")
+	}
+	if !todoHasWork(got, true) {
+		t.Fatal("v2 todoHasWork ignored the external run")
+	}
+	if s.todoCompleteNeedsConfirm(context.Background(), got, "") {
+		t.Fatal("rolled-back completion confirmation counted the external run")
+	}
+}
+
+func TestTodoExternalRunUpdateAfterUnlinkDoesNotRelink(t *testing.T) {
+	s, _, _ := briefService(t, "Unlink before an external-run update")
+	setTodosV2Enabled(t, s, true)
+	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "No relink"}); bad {
+		t.Fatal(out)
+	}
+	todo, ok := todoByTitle(s, "No relink")
+	if !ok {
+		t.Fatal("to-do was not created")
+	}
+	run := assistantwire.TodoExternalRun{
+		Source: "workflow", RunID: "run-update", Status: assistantwire.TodoExternalRunStatusRunning,
+		UpdatedAt: time.Now().UTC(),
+	}
+	if w := serve(s, http.MethodPut, "/api/v1/todos/"+todo.ID+"/external-run", externalRunBody(run.Source, run.RunID, run.Status, run.UpdatedAt)); w.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", w.Code, w.Body.String())
+	}
+	if w := serve(s, http.MethodDelete, "/api/v1/todos/"+todo.ID+"/external-run", ""); w.Code != http.StatusOK {
+		t.Fatalf("unlink: %d %s", w.Code, w.Body.String())
+	}
+	if _, _, err := s.putTodoExternalRun(context.Background(), todo.ID, run, externalRunUpdate); !errors.Is(err, errTodoExternalRunNotLinked) {
+		t.Fatalf("update after unlink = %v", err)
+	}
+	if got := todoNow(s, todo.ID); got.ExternalRun != nil {
+		t.Fatalf("update after unlink re-linked the run: %+v", got.ExternalRun)
+	}
+}
+
+func TestTodoExternalRunConcurrentReadWrite(t *testing.T) {
+	s, _, _ := briefService(t, "Read external runs while they change")
+	setTodosV2Enabled(t, s, true)
+	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Concurrent"}); bad {
+		t.Fatal(out)
+	}
+	todo, ok := todoByTitle(s, "Concurrent")
+	if !ok {
+		t.Fatal("to-do was not created")
+	}
+	run := assistantwire.TodoExternalRun{
+		Source: "workflow", RunID: "run-concurrent", Status: assistantwire.TodoExternalRunStatusRunning,
+		UpdatedAt: time.Now().UTC(),
+	}
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			s.todos.mu.Lock()
+			s.todos.todos[todo.ID].UpdatedAt = time.Now().UTC()
+			s.todos.mu.Unlock()
+			s.todoNow(todo.ID)
+			_ = serve(s, http.MethodGet, "/api/v1/todos", "")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			for _, wantChanged := range []bool{true, false} {
+				if _, changed, err := s.putTodoExternalRun(ctx, todo.ID, run, externalRunUpsert); err != nil || changed != wantChanged {
+					t.Errorf("put changed = %t, want %t, error = %v", changed, wantChanged, err)
+					return
+				}
+			}
+			for _, wantChanged := range []bool{true, false} {
+				if _, changed, err := s.clearTodoExternalRun(ctx, todo.ID); err != nil || changed != wantChanged {
+					t.Errorf("clear changed = %t, want %t, error = %v", changed, wantChanged, err)
+					return
+				}
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 func externalRunToolAdvertised(t *testing.T, s *Service) bool {

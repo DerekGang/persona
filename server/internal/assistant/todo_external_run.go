@@ -16,10 +16,17 @@ import (
 )
 
 var (
-	errTodoExternalRunLinked   = errors.New("the to-do is linked to a different external run; unlink it first")
-	errTodoExternalRunStale    = errors.New("a newer external-run update is already stored")
-	errTodoExternalRunConflict = errors.New("the same external-run timestamp carries different fields")
-	errTodoExternalRunTerminal = errors.New("the external run is terminal; use a new run_id for a later attempt")
+	errTodoExternalRunLinked    = errors.New("the to-do is linked to a different external run; unlink it first")
+	errTodoExternalRunNotLinked = errors.New("the to-do is not linked to this external run")
+	errTodoExternalRunStale     = errors.New("a newer external-run update is already stored")
+	errTodoExternalRunConflict  = errors.New("the same external-run timestamp carries different fields")
+	errTodoExternalRunTerminal  = errors.New("the external run is terminal; use a new run_id for a later attempt")
+)
+
+const (
+	externalRunUpsert = "upsert"
+	externalRunLink   = "link"
+	externalRunUpdate = "update"
 )
 
 type externalRunInputError struct{ err error }
@@ -72,7 +79,7 @@ func externalRunChange(current *assistantwire.TodoExternalRun, next assistantwir
 	}
 }
 
-func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assistantwire.TodoExternalRun) (Todo, bool, error) {
+func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assistantwire.TodoExternalRun, mode string) (Todo, bool, error) {
 	normalized, err := externalbindingadapt.ExternalRun(run)
 	if err != nil {
 		return Todo{}, false, externalRunInputError{err: err}
@@ -81,17 +88,35 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 		return Todo{}, false, err
 	}
 	s.todos.writing.Lock()
+	s.todos.mu.RLock()
 	current := s.todos.todos[id]
 	if current == nil {
+		s.todos.mu.RUnlock()
 		s.todos.writing.Unlock()
 		return Todo{}, false, db.ErrTodoNotFound
 	}
 	if current.DoneAt != nil {
+		s.todos.mu.RUnlock()
 		s.todos.writing.Unlock()
 		return Todo{}, false, db.ErrTodoCompleted
 	}
+	switch mode {
+	case externalRunLink:
+		if current.ExternalRun != nil && !sameExternalRun(current.ExternalRun, &normalized) {
+			s.todos.mu.RUnlock()
+			s.todos.writing.Unlock()
+			return Todo{}, false, errTodoExternalRunLinked
+		}
+	case externalRunUpdate:
+		if !sameExternalRun(current.ExternalRun, &normalized) {
+			s.todos.mu.RUnlock()
+			s.todos.writing.Unlock()
+			return Todo{}, false, errTodoExternalRunNotLinked
+		}
+	}
 	for otherID, other := range s.todos.todos {
 		if otherID != id && sameExternalRun(other.ExternalRun, &normalized) {
+			s.todos.mu.RUnlock()
 			s.todos.writing.Unlock()
 			return Todo{}, false, errTodoExternalRunLinked
 		}
@@ -100,9 +125,11 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 	changed, err := externalRunChange(before, normalized)
 	if err != nil || !changed {
 		out := copyTodoLocked(current)
+		s.todos.mu.RUnlock()
 		s.todos.writing.Unlock()
 		return formatTodo(out), false, err
 	}
+	s.todos.mu.RUnlock()
 	now := time.Now().UTC()
 	var out Todo
 	var doneKeys [][2]string
@@ -115,6 +142,12 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 		out, doneKeys, _ = s.setTodoRow(id, *row, nil)
 	} else {
 		s.todos.mu.Lock()
+		current = s.todos.todos[id]
+		if current == nil {
+			s.todos.mu.Unlock()
+			s.todos.writing.Unlock()
+			return Todo{}, false, db.ErrTodoNotFound
+		}
 		current.ExternalRun = cloneExternalRun(&normalized)
 		current.UpdatedAt = now
 		out = formatTodo(copyTodoLocked(current))
@@ -131,16 +164,20 @@ func (s *Service) clearTodoExternalRun(ctx context.Context, id string) (Todo, bo
 		return Todo{}, false, err
 	}
 	s.todos.writing.Lock()
+	s.todos.mu.RLock()
 	current := s.todos.todos[id]
 	if current == nil {
+		s.todos.mu.RUnlock()
 		s.todos.writing.Unlock()
 		return Todo{}, false, db.ErrTodoNotFound
 	}
 	if current.ExternalRun == nil {
 		out := formatTodo(copyTodoLocked(current))
+		s.todos.mu.RUnlock()
 		s.todos.writing.Unlock()
 		return out, false, nil
 	}
+	s.todos.mu.RUnlock()
 	now := time.Now().UTC()
 	var out Todo
 	var doneKeys [][2]string
@@ -153,6 +190,12 @@ func (s *Service) clearTodoExternalRun(ctx context.Context, id string) (Todo, bo
 		out, doneKeys, _ = s.setTodoRow(id, *row, nil)
 	} else {
 		s.todos.mu.Lock()
+		current = s.todos.todos[id]
+		if current == nil {
+			s.todos.mu.Unlock()
+			s.todos.writing.Unlock()
+			return Todo{}, false, db.ErrTodoNotFound
+		}
 		current.ExternalRun = nil
 		if current.DoneAt == nil {
 			current.UpdatedAt = now
@@ -211,7 +254,7 @@ func (s *Service) externalRunTerminalNotice(ctx context.Context, t Todo, before 
 }
 
 func externalRunNotice(run assistantwire.TodoExternalRun) string {
-	text := fmt.Sprintf("External run %s/%s is %s", run.Source, clip(oneLine(run.RunID), 160), run.Status)
+	text := fmt.Sprintf("External run %s/%s is %s", run.Source, clip(oneLine(string(run.RunID)), 160), run.Status)
 	if run.Summary != "" {
 		text += ": " + clip(oneLine(run.Summary), 500)
 	}
@@ -234,6 +277,8 @@ func externalRunRouteError(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusConflict, "external_run_linked", err)
 	case errors.Is(err, errTodoExternalRunLinked):
 		apierr.WriteCode(w, http.StatusConflict, "external_run_linked", err)
+	case errors.Is(err, errTodoExternalRunNotLinked):
+		apierr.WriteCode(w, http.StatusConflict, "external_run_not_linked", err)
 	case errors.Is(err, errTodoExternalRunStale):
 		apierr.WriteCode(w, http.StatusConflict, "external_run_stale", err)
 	case errors.Is(err, errTodoExternalRunConflict):
@@ -264,7 +309,7 @@ func (s *Service) todoExternalRunRoute() {
 			writeBodyErr(w, err, err)
 			return
 		}
-		todo, changed, err := s.putTodoExternalRun(r.Context(), strings.TrimSpace(r.PathValue("id")), in)
+		todo, changed, err := s.putTodoExternalRun(r.Context(), strings.TrimSpace(r.PathValue("id")), in, externalRunUpsert)
 		if err != nil {
 			externalRunRouteError(w, err)
 			return
@@ -330,26 +375,29 @@ func (s *Service) toolTodoExternalRun(ctx context.Context, args json.RawMessage)
 		return "", fmt.Errorf("updated_at must be RFC 3339: %w", err)
 	}
 	in := assistantwire.TodoExternalRun{
-		Source: a.Source, RunID: a.RunID, Status: assistantwire.TodoExternalRunStatus(a.Status),
+		Source: a.Source, RunID: assistantwire.TodoExternalRunID(a.RunID), Status: assistantwire.TodoExternalRunStatus(a.Status),
 		Summary: a.Summary, URL: a.URL, UpdatedAt: updated,
 	}
 	in, err = externalbindingadapt.ExternalRun(in)
 	if err != nil {
 		return "", err
 	}
-	current, ok := s.todoNow(id)
+	_, ok := s.todoNow(id)
 	if !ok {
 		return "", fmt.Errorf("no to-do %q: todo_list has their ids", id)
 	}
 	action := strings.ToLower(strings.TrimSpace(a.Action))
-	if action == "link" && current.ExternalRun != nil && !sameExternalRun(current.ExternalRun, &in) {
-		return "", errTodoExternalRunLinked
+	mode := externalRunUpsert
+	if action == "link" {
+		mode = externalRunLink
+	} else if action == "update" {
+		mode = externalRunUpdate
 	}
-	if action == "update" && !sameExternalRun(current.ExternalRun, &in) {
-		return "", fmt.Errorf("the to-do is not linked to %s/%s", strings.TrimSpace(a.Source), strings.TrimSpace(a.RunID))
-	}
-	todo, changed, err := s.putTodoExternalRun(ctx, id, in)
+	todo, changed, err := s.putTodoExternalRun(ctx, id, in, mode)
 	if err != nil {
+		if errors.Is(err, errTodoExternalRunNotLinked) {
+			return "", fmt.Errorf("the to-do is not linked to %s/%s: %w", strings.TrimSpace(a.Source), strings.TrimSpace(a.RunID), err)
+		}
 		return "", err
 	}
 	verb := "Updated"
@@ -359,6 +407,6 @@ func (s *Service) toolTodoExternalRun(ctx context.Context, args json.RawMessage)
 	if todo.ExternalRun == nil {
 		return verb + " the external run was unlinked: " + todoLine(todo, time.Now(), s.location(ctx)), nil
 	}
-	return verb + " external run " + todo.ExternalRun.Source + "/" + clip(oneLine(todo.ExternalRun.RunID), 160) + " (" + string(todo.ExternalRun.Status) + "): " +
+	return verb + " external run " + todo.ExternalRun.Source + "/" + clip(oneLine(string(todo.ExternalRun.RunID)), 160) + " (" + string(todo.ExternalRun.Status) + "): " +
 		todoLine(todo, time.Now(), s.location(ctx)), nil
 }

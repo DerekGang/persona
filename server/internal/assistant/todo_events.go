@@ -107,7 +107,7 @@ func (m todoMark) eventExternalRun() *assistantwire.TodoEventExternalRun {
 		return nil
 	}
 	return &assistantwire.TodoEventExternalRun{
-		Source: m.externalRun.Source, RunID: assistantwire.TodoEventRunID(m.externalRun.RunID), Status: m.externalRun.Status,
+		Source: m.externalRun.Source, RunID: m.externalRun.RunID, Status: m.externalRun.Status,
 		Summary: m.externalRun.Summary, URL: m.externalRun.URL, UpdatedAt: m.externalRun.UpdatedAt,
 	}
 }

@@ -6719,13 +6719,43 @@ export interface TodoEventResponsible {
 }
 
 /**
+ * The opaque workflow run identifier within source.
+ */
+export type TodoEventExternalRunID = string & { readonly __brand: "TodoEventExternalRunID" };
+/** A TodoEventExternalRunID from its raw string. */
+export function todoEventExternalRunID(raw: string): TodoEventExternalRunID {
+  return raw as TodoEventExternalRunID;
+}
+
+/**
+ * The state observed by the runner.
+ */
+export type TodoEventExternalRunStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
+export const TODO_EVENT_EXTERNAL_RUN_STATUSES: readonly TodoEventExternalRunStatus[] = ["running", "waiting", "done", "failed", "cancelled"];
+
+/** A TodoEventExternalRunStatus this app does not know, kept as it came. */
+export interface UnknownTodoEventExternalRunStatus {
+  unknown: string;
+}
+
+/** A raw TodoEventExternalRunStatus: one this app knows, or UnknownTodoEventExternalRunStatus with the raw value. */
+export function parseTodoEventExternalRunStatus(raw: string): TodoEventExternalRunStatus | UnknownTodoEventExternalRunStatus {
+  const known = TODO_EVENT_EXTERNAL_RUN_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownTodoEventExternalRunStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
  * A generic external workflow run bound to the to-do: its stable source and run id, observed status, optional context
  * and the runner's state time.
  */
 export interface TodoEventExternalRun {
   source: string;
-  run_id: string;
-  status: string;
+  run_id: TodoEventExternalRunID;
+  status: TodoEventExternalRunStatus;
   summary?: string;
   url?: string;
   updated_at: string;

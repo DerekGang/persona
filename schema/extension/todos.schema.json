@@ -31,13 +31,24 @@
       },
       "required": ["kind", "name"]
     },
+    "TodoEventExternalRunID": {
+      "description": "The opaque workflow run identifier within source.",
+      "type": "string",
+      "x-id": "TodoEventExternalRunID"
+    },
+    "TodoEventExternalRunStatus": {
+      "description": "The state observed by the runner.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["running", "waiting", "done", "failed", "cancelled"]
+    },
     "TodoEventExternalRun": {
       "description": "A generic external workflow run bound to the to-do: its stable source and run id, observed status, optional context and the runner's state time.",
       "type": "object",
       "properties": {
         "source": {"type": "string"},
-        "run_id": {"type": "string"},
-        "status": {"type": "string", "enum": ["running", "waiting", "done", "failed", "cancelled"]},
+        "run_id": {"$ref": "#/$defs/TodoEventExternalRunID"},
+        "status": {"$ref": "#/$defs/TodoEventExternalRunStatus"},
         "summary": {"type": "string"},
         "url": {"type": "string"},
         "updated_at": {"type": "string", "format": "date-time"}

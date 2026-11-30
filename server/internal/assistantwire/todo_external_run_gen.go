@@ -13,6 +13,13 @@ import (
 // called. Set it once, before decoding starts.
 var TodoExternalRunWireUnknownEnum func(enum, raw string)
 
+// TodoExternalRunID: the opaque run identifier within source. It is passed through unchanged and compared
+// case-sensitively.
+type TodoExternalRunID string
+
+// String returns the ID as it is on the wire.
+func (v TodoExternalRunID) String() string { return string(v) }
+
 // TodoExternalRunStatus: the run's observed state. running and waiting are active work; done, failed and cancelled
 // are terminal. A terminal run does not change again; a later attempt uses a new run_id. Closed: a client decodes a
 // newer value as unknown and counts it.
@@ -57,9 +64,8 @@ func (v *TodoExternalRunStatus) UnmarshalJSON(data []byte) error {
 // absent unless a run is linked.
 type TodoExternalRun struct {
 	// The run's source, as a stable lowercase slug chosen by its adapter (for example workflow, ci or an extension id).
-	Source string `json:"source"`
-	// The opaque run identifier within source. It is passed through unchanged and compared case-sensitively.
-	RunID  string                `json:"run_id"`
+	Source string                `json:"source"`
+	RunID  TodoExternalRunID     `json:"run_id"`
 	Status TodoExternalRunStatus `json:"status"`
 	// Optional one-line context from the runner, shown only on a to-do that carries the binding.
 	Summary string `json:"summary,omitempty"`

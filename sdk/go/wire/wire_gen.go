@@ -6127,15 +6127,45 @@ type TodoEventResponsible struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
+// TodoEventExternalRunID: the opaque workflow run identifier within source.
+type TodoEventExternalRunID string
+
+// String returns the ID as it is on the wire.
+func (v TodoEventExternalRunID) String() string { return string(v) }
+
+// TodoEventExternalRunStatus: the state observed by the runner.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoEventExternalRunStatus string
+
+const (
+	TodoEventExternalRunStatusRunning   TodoEventExternalRunStatus = "running"
+	TodoEventExternalRunStatusWaiting   TodoEventExternalRunStatus = "waiting"
+	TodoEventExternalRunStatusDone      TodoEventExternalRunStatus = "done"
+	TodoEventExternalRunStatusFailed    TodoEventExternalRunStatus = "failed"
+	TodoEventExternalRunStatusCancelled TodoEventExternalRunStatus = "cancelled"
+)
+
+// TodoEventExternalRunStatuses are the values of TodoEventExternalRunStatus, in order.
+var TodoEventExternalRunStatuses = []TodoEventExternalRunStatus{TodoEventExternalRunStatusRunning, TodoEventExternalRunStatusWaiting, TodoEventExternalRunStatusDone, TodoEventExternalRunStatusFailed, TodoEventExternalRunStatusCancelled}
+
+// Valid reports whether v is one of TodoEventExternalRunStatuses.
+func (v TodoEventExternalRunStatus) Valid() bool {
+	switch v {
+	case TodoEventExternalRunStatusRunning, TodoEventExternalRunStatusWaiting, TodoEventExternalRunStatusDone, TodoEventExternalRunStatusFailed, TodoEventExternalRunStatusCancelled:
+		return true
+	}
+	return false
+}
+
 // TodoEventExternalRun: A generic external workflow run bound to the to-do: its stable source and run id, observed
 // status, optional context and the runner's state time.
 type TodoEventExternalRun struct {
-	Source    string    `json:"source"`
-	RunID     string    `json:"run_id"`
-	Status    string    `json:"status"`
-	Summary   string    `json:"summary,omitempty"`
-	URL       string    `json:"url,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Source    string                     `json:"source"`
+	RunID     TodoEventExternalRunID     `json:"run_id"`
+	Status    TodoEventExternalRunStatus `json:"status"`
+	Summary   string                     `json:"summary,omitempty"`
+	URL       string                     `json:"url,omitempty"`
+	UpdatedAt time.Time                  `json:"updated_at"`
 }
 
 // TodoChangedEvent: event.todo.changed: a to-do was created or deleted, or its title, whether it is done (or failed

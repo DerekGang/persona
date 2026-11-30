@@ -26,13 +26,10 @@ type TodoEventResponsible struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
-// TodoEventRunID is the stable identifier of an external run within its source.
-type TodoEventRunID string
-
 // TodoEventExternalRun is the generic workflow run bound to the to-do, as extensions are told of it (#16160).
 type TodoEventExternalRun struct {
 	Source    string                `json:"source"`
-	RunID     TodoEventRunID        `json:"run_id"`
+	RunID     TodoExternalRunID     `json:"run_id"`
 	Status    TodoExternalRunStatus `json:"status"`
 	Summary   string                `json:"summary,omitempty"`
 	URL       string                `json:"url,omitempty"`

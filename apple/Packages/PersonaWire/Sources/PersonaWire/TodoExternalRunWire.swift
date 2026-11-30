@@ -9,6 +9,31 @@ public nonisolated enum TodoExternalRunWireDefects {
     public nonisolated(unsafe) static var unknownEnum: (@Sendable (_ enumName: String, _ raw: String) -> Void)?
 }
 
+/// The opaque run identifier within source. It is passed through unchanged and compared case-sensitively.
+/// It encodes as the bare string.
+public nonisolated struct TodoExternalRunID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 /// The run's observed state. running and waiting are active work; done, failed and cancelled are terminal. A terminal
 /// run does not change again; a later attempt uses a new run_id. Closed: a client decodes a newer value as unknown
 /// and counts it.
@@ -65,8 +90,7 @@ public nonisolated struct TodoExternalRun: Codable, Hashable, Sendable {
     /// The run's source, as a stable lowercase slug chosen by its adapter (for example workflow, ci or an extension
     /// id).
     public var source: String
-    /// The opaque run identifier within source. It is passed through unchanged and compared case-sensitively.
-    public var runId: String
+    public var runId: TodoExternalRunID
     public var status: TodoExternalRunStatus
     /// Optional one-line context from the runner, shown only on a to-do that carries the binding.
     public var summary: String?
@@ -76,7 +100,7 @@ public nonisolated struct TodoExternalRun: Codable, Hashable, Sendable {
     /// an older value never replaces a newer one.
     public var updatedAt: String
 
-    public init(source: String = "", runId: String = "", status: TodoExternalRunStatus = .unknown(""), summary: String? = nil, url: String? = nil, updatedAt: String = "") {
+    public init(source: String = "", runId: TodoExternalRunID = TodoExternalRunID(""), status: TodoExternalRunStatus = .unknown(""), summary: String? = nil, url: String? = nil, updatedAt: String = "") {
         self.source = source
         self.runId = runId
         self.status = status
@@ -97,7 +121,7 @@ public nonisolated struct TodoExternalRun: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.source = try c.decode(String.self, forKey: .source)
-        self.runId = try c.decode(String.self, forKey: .runId)
+        self.runId = try c.decode(TodoExternalRunID.self, forKey: .runId)
         self.status = try c.decode(TodoExternalRunStatus.self, forKey: .status)
         self.summary = try c.decodeIfPresent(String.self, forKey: .summary)
         self.url = try c.decodeIfPresent(String.self, forKey: .url)

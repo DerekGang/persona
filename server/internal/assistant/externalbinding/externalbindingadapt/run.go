@@ -17,7 +17,7 @@ func ExternalRun(in assistantwire.TodoExternalRun) (assistantwire.TodoExternalRu
 	if err != nil {
 		return assistantwire.TodoExternalRun{}, err
 	}
-	id, err := unpack(externalbinding.ParseRunID(in.RunID))
+	id, err := unpack(externalbinding.ParseRunID(string(in.RunID)))
 	if err != nil {
 		return assistantwire.TodoExternalRun{}, err
 	}
@@ -77,7 +77,7 @@ type runReader struct {
 }
 
 func (r *runReader) VisitRun(source externalbinding.RunSource, id externalbinding.RunID, observation externalbinding.RunObservation) {
-	r.run.Source, r.run.RunID = source.Wire(), id.Wire()
+	r.run.Source, r.run.RunID = source.Wire(), assistantwire.TodoExternalRunID(id.Wire())
 	observation.Accept(r)
 }
 

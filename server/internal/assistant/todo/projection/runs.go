@@ -421,7 +421,7 @@ func lastActivity(f *Facts, now time.Time) time.Time {
 	if f.Ask != nil {
 		last = later(last, &f.Ask.AskedAt)
 	}
-	if f.ExternalRun != nil {
+	if f.TodosV2 && f.ExternalRun != nil {
 		last = later(last, &f.ExternalRun.UpdatedAt)
 	}
 	last = later(last, f.RestoredAt)

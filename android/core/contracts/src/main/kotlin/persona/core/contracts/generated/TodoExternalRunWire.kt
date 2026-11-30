@@ -22,6 +22,16 @@ object TodoExternalRunWireDefects {
 }
 
 /**
+ * The opaque run identifier within source. It is passed through unchanged and compared case-sensitively. It encodes
+ * as the bare string.
+ */
+@Serializable
+@JvmInline
+value class TodoExternalRunID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
  * The run's observed state. running and waiting are active work; done, failed and cancelled are terminal. A terminal
  * run does not change again; a later attempt uses a new run_id. Closed: a client decodes a newer value as unknown and
  * counts it. A value this app does not know decodes to Unknown with the raw value, and encodes back as it came.
@@ -80,10 +90,7 @@ data class TodoExternalRun(
      * id).
      */
     val source: String,
-    /**
-     * The opaque run identifier within source. It is passed through unchanged and compared case-sensitively.
-     */
-    @SerialName("run_id") val runId: String,
+    @SerialName("run_id") val runId: TodoExternalRunID,
     val status: TodoExternalRunStatus,
     /**
      * Optional one-line context from the runner, shown only on a to-do that carries the binding.

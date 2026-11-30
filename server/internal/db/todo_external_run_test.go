@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -21,6 +23,11 @@ func TestTodoExternalRunPersistenceAndUniqueness(t *testing.T) {
 	}
 	if err := d.CreateTodo(ctx, TodoRow{ID: "external-b", Title: "Release B", CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
+	}
+	_, err := d.pool.Exec(ctx, `UPDATE todos SET external_run = '[]'::jsonb WHERE id = $1`, "external-b")
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "todos_external_run_object" {
+		t.Fatalf("array binding error = %v", err)
 	}
 	got, err := d.GetTodo(ctx, "external-a")
 	if err != nil || got.ExternalRun == nil || got.ExternalRun.Source != "workflow" || got.ExternalRun.RunID != "run-db-1" {
