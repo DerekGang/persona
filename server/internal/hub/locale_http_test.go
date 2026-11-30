@@ -80,11 +80,16 @@ func TestAccountLanguageAPIReadFailureRemainsUnavailable(t *testing.T) {
 	h := newTestHub(t)
 	h.cfg.InitialLocale = i18n.En
 	h.store = broken
+	var logs bytes.Buffer
+	h.logger = log.New(&logs, "", 0)
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		logs.Reset()
 		w, got := accountLanguageCallInLanguage(t, h, method, `{"locale":"en"}`, i18n.En)
 		if w.Code != http.StatusServiceUnavailable || got["code"] != "internal" ||
-			!strings.Contains(w.Body.String(), i18n.T(i18n.En, "http-status.unavailable")) {
-			t.Fatalf("%s with unreadable store: %d %s", method, w.Code, w.Body.String())
+			!strings.Contains(w.Body.String(), i18n.T(i18n.En, "http-status.unavailable")) ||
+			strings.Contains(w.Body.String(), "database unavailable") ||
+			!strings.Contains(logs.String(), "database unavailable") {
+			t.Fatalf("%s with unreadable store: %d %s (logs: %q)", method, w.Code, w.Body.String(), logs.String())
 		}
 	}
 }

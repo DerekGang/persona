@@ -31,6 +31,9 @@ func TestAccountLanguageControlsPreparedInstructions(t *testing.T) {
 	}
 	instructions := func() string {
 		t.Helper()
+		node.mu.Lock()
+		node.instructions = ""
+		node.mu.Unlock()
 		if _, err := a.svc.Start(ctx, assistant.StartParams{Text: "Fixture message", Untitled: true}); err != nil {
 			t.Fatal(err)
 		}
