@@ -272,10 +272,25 @@ func NodeCode(err error) string {
 	return "internal"
 }
 
+// StatusClientClosedRequest is the de facto status (nginx's 499) for a request whose client gave up before the
+// answer (page navigation, app backgrounding, connection close). It is not an HTTP standard status but is the hub's
+// established client-cancel marker (see internal/hub readCallErr), and it must never be counted as a 5xx (#19729).
+const StatusClientClosedRequest = 499
+
 // Call writes the error of a call that went to a machine's node (or further): offline or reconnecting is 503, a
 // session or file the node says is not there (not_found) 404, any other refusal the node coded 409 with its details,
 // anything else 502.
 func Call(w http.ResponseWriter, err error) {
+	// A client cancellation propagated through the node/RPC call is the client giving up, not a hub or node failure:
+	// answer/log 499 so 5xx alerts and request logs are not flooded with "context canceled" 502s (#19729). The hub's
+	// own deadline (context.DeadlineExceeded with a live request context) still maps to the 502/timeout path below.
+	if errors.Is(err, context.Canceled) {
+		WriteBody(w, StatusClientClosedRequest, map[string]any{
+			"code":  "client_closed",
+			"error": err.Error(),
+		})
+		return
+	}
 	status := http.StatusBadGateway
 	if errors.Is(err, ErrOffline) || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended) {
 		status = http.StatusServiceUnavailable

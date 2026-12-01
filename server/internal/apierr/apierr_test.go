@@ -23,6 +23,38 @@ type langWriter struct {
 
 func (w langWriter) Lang() i18n.Lang { return w.lang }
 
+// A client cancellation propagated through a node/RPC call is the client giving up (#19729): Call answers the
+// de-facto 499 with a stable client_closed code instead of the generic 502 internal that flooded 5xx logs. The hub's
+// own deadline (context.DeadlineExceeded, request context still live) keeps the 502/timeout mapping.
+func TestCallClientCanceledIs499(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Call(rec, context.Canceled)
+	if rec.Code != StatusClientClosedRequest {
+		t.Fatalf("canceled status = %d, want %d", rec.Code, StatusClientClosedRequest)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["code"] != "client_closed" || body["error"] != context.Canceled.Error() {
+		t.Fatalf("body = %+v, want code client_closed and the canceled detail", body)
+	}
+
+	// A wrapped cancellation still matches via errors.Is.
+	rec2 := httptest.NewRecorder()
+	Call(rec2, fmt.Errorf("node call: %w", context.Canceled))
+	if rec2.Code != StatusClientClosedRequest {
+		t.Fatalf("wrapped canceled status = %d, want 499", rec2.Code)
+	}
+
+	// The hub's own deadline is a server-side timeout, not a client close.
+	rec3 := httptest.NewRecorder()
+	Call(rec3, context.DeadlineExceeded)
+	if rec3.Code != http.StatusBadGateway {
+		t.Fatalf("deadline status = %d, want 502", rec3.Code)
+	}
+}
+
 // A session or file the node says is not there is 404 not_found, never the 502 internal of a failed call: a request
 // for a session id its machine has no transcript for (#9551) is the client's, and nothing is retried. The summary is
 // in the request's language, the node's words the detail; with no language they stay the error.

@@ -89,7 +89,7 @@ func TestCallErrorDelivery(t *testing.T) {
 		{"eof", io.EOF, 502, "node_unreachable", "", nil},
 		{"timeout", fmt.Errorf("send: %w", context.DeadlineExceeded), 502, "timeout", "", nil},
 		{"network timeout", &net.DNSError{IsTimeout: true}, 502, "timeout", "", nil},
-		{"cancelled", context.Canceled, 502, "internal", "", nil},
+		{"cancelled", context.Canceled, 499, "client_closed", "", nil},
 		{"plain", errors.New("node failed"), 502, "internal", "", nil},
 		{"remote timeout", &rpc.Error{Message: context.DeadlineExceeded.Error()}, 502, "timeout", "", nil},
 		{"coded timeout", &rpc.Error{Code: "timeout", Message: "node deadline"}, 502, "timeout", "", nil},
