@@ -408,15 +408,6 @@ func sentinelReadyTarget(t Todo, agents []proto.Session, lists machineSessions) 
 	return target, true
 }
 
-func (s *Service) hasPendingInteraction(agents []proto.Session) bool {
-	for _, c := range agents {
-		if c.PendingInteractions > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func firstAgentMachine(agents []proto.Session) string {
 	for _, c := range agents {
 		if c.MachineID != "" {
