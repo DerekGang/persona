@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -293,10 +294,14 @@ func TestSentinelRecoveryCapClamp(t *testing.T) {
 	}
 }
 
-// The prompt and escalation text carry the stable marker and the sanitized sentinel name.
+// The rendered prompt (from the prompts template) and escalation text carry the stable marker and the sentinel name.
 func TestSentinelRecoveryText(t *testing.T) {
-	p := sentinelResumePrompt(1, 2)
-	if !strings.HasPrefix(p, sentinelRecoveryPromptMarker) || !strings.Contains(p, "attempt 1 of 2") {
+	p := prompts.RenderSentinelRecovery(prompts.SentinelRecovery{
+		Marker:  sentinelRecoveryPromptMarker,
+		Attempt: 1,
+		Cap:     2,
+	})
+	if !strings.HasPrefix(p, sentinelRecoveryPromptMarker) || !strings.Contains(p, "resume attempt 1 of 2") {
 		t.Fatalf("resume prompt malformed: %q", p)
 	}
 	d := sentinelEscalationDetail(2)

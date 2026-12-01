@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -262,7 +263,11 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		return
 	}
 
-	prompt := sentinelResumePrompt(ep.Attempts+1, cap)
+	prompt := prompts.RenderSentinelRecovery(prompts.SentinelRecovery{
+		Marker:  sentinelRecoveryPromptMarker,
+		Attempt: ep.Attempts + 1,
+		Cap:     cap,
+	})
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
 	// Send directly to the settled target session (machine+sid) with a stable id, rather than sendToTask's
@@ -368,17 +373,6 @@ func firstAgentSession(agents []proto.Session) string {
 
 func sentinelRecoveryMsgID(todoID, episodeKey string, attempt int) string {
 	return "sentinel-recovery:" + todoID + ":" + episodeKey + ":" + strconv.Itoa(attempt)
-}
-
-// sentinelResumePrompt is the deterministic hub instruction sent to the agent. It is English (repository language for
-// hub-generated agent instructions) and carries a stable marker for logs/tests.
-func sentinelResumePrompt(attempt, cap int) string {
-	return sentinelRecoveryPromptMarker + " The previous turn ended with the runtime sentinel \"No response requested.\" " +
-		"(a known stand-in, often after an interrupted tool call or an out-of-memory cascade) while this task's acceptance " +
-		"criteria are still unmet. This is automatic resume attempt " + strconv.Itoa(attempt) + " of " + strconv.Itoa(cap) + ". " +
-		"Inspect the partial state first: the interrupted tool call and its result, any background/build/test commands " +
-		"still running, and the files already changed. Do not repeat completed or side-effecting work; verify the " +
-		"done_when criteria with the task tools, then continue the remaining steps and report concrete evidence."
 }
 
 // sentinelEscalationDetail is the sanitized owner-facing cause. It contains only the fixed sentinel name and the
