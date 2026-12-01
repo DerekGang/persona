@@ -118,7 +118,7 @@ func (h *Hub) probePort(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	res, err := m.probe(r.Context(), port)
 	if err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	writeJSON(w, res)
@@ -134,7 +134,7 @@ func (h *Hub) openPort(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	res, err := m.probe(r.Context(), port)
 	if err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	if !res.Listening {
@@ -200,7 +200,7 @@ func (h *Hub) connectPort(w http.ResponseWriter, r *http.Request, m *Machine) {
 	r, untrack := h.trackRelayed(r)
 	defer untrack()
 	if err := r.Context().Err(); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	id := hubStreamIDs.next("p")
@@ -232,7 +232,7 @@ func (h *Hub) connectPort(w http.ResponseWriter, r *http.Request, m *Machine) {
 			writeErr(w, http.StatusGone, err) // the phone starts the screen over
 			return
 		}
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	h.bridgeStream(w, r, mux, id, dial.Link && res.Link == 1)

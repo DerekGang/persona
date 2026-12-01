@@ -46,7 +46,7 @@ func (h *Hub) screenVideoConnect(w http.ResponseWriter, r *http.Request, m *Mach
 	r, untrack := h.trackRelayed(r)
 	defer untrack()
 	if err := r.Context().Err(); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	id := hubStreamIDs.next("v")
@@ -81,7 +81,7 @@ func (h *Hub) screenVideoConnect(w http.ResponseWriter, r *http.Request, m *Mach
 				return
 			}
 		}
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	h.bridgeStream(w, r, mux, id, link && res.Link == 1)

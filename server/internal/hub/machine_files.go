@@ -68,7 +68,7 @@ func (h *Hub) machineFileCallErr(w http.ResponseWriter, r *http.Request, err err
 			return
 		}
 	}
-	callErr(w, err)
+	callErr(w, r, err)
 }
 
 func (h *Hub) machineFileRoots(w http.ResponseWriter, r *http.Request, m *Machine) {

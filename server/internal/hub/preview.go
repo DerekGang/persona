@@ -134,7 +134,7 @@ func (h *Hub) previewConnect(w http.ResponseWriter, r *http.Request, m *Machine)
 	r, untrack := h.trackRelayed(r)
 	defer untrack()
 	if err := r.Context().Err(); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	num := func(k string) float64 { f, _ := strconv.ParseFloat(q.Get(k), 64); return f }
