@@ -161,5 +161,14 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 		n.logf("herdr pane recovery failed: %v (start error: %v)", rerr, err)
 		return nil, herdrDegradedRefusal(ctx, err, rerr)
 	}
-	return n.startOnce(ctx, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType, options...)
+	// The recycle completed without an RPC error, but the restarted server's layout can still be inconsistent (the
+	// same fresh-pane staleness #19711 reports) or a cooldown-shared retry can race the restart. The retry is the
+	// last attempt: map a repeated pane_not_found through the same localized degraded refusal instead of leaking the
+	// raw "run launcher: pane_not_found" technical error (ARK r2 P2 on #19991). Any other retry error passes through.
+	s, retryErr := n.startOnce(ctx, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType, options...)
+	if retryErr != nil && herdrPaneNotFound(retryErr) {
+		n.logf("start %s: herdr pane_not_found persisted after recycle; reporting the degraded herdr state", newID)
+		return nil, herdrDegradedRefusal(ctx, retryErr, errors.New("herdr server recycled but the pane layout is still stale"))
+	}
+	return s, retryErr
 }

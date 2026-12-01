@@ -163,6 +163,44 @@ func TestStartHerdrPaneNotFoundAutostartOffDoesNotRecycle(t *testing.T) {
 	}
 }
 
+// ARK r2 P2 regression: the recycle completes (server.stop ok, probe sees the live fake socket) but the retried
+// start still hits pane_not_found because the restored layout is stale. The repeated pane_not_found must be mapped
+// to the localized engine_missing/herdr_degraded refusal instead of leaking the raw "run launcher" error.
+func TestStartHerdrPaneNotFoundPersistsAfterRecycleMapsToDegraded(t *testing.T) {
+	n, f, home := herdrNode(t)
+	withPaneShell(t, "/bin/zsh")
+	cwd := mkdir(t, home+"/proj")
+	_ = cwd
+	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
+	// Every typing attempt hits the stale pane, including the post-recycle retry.
+	f.handle("pane.send_input", func(map[string]any) any {
+		return herdrFail{Code: "pane_not_found", Message: "pane w1:p2 not found"}
+	})
+
+	_, err := n.start(context.Background(), n.home, "claude", "", "", "w1", "", "", "", startID, "")
+	if err == nil {
+		t.Fatal("expected the degraded refusal when pane_not_found persists after recycle")
+	}
+	code, data := refusalOf(t, err)
+	if code != engineMissing || data["reason"] != "herdr_degraded" {
+		t.Fatalf("code=%q data=%v, want engine_missing/herdr_degraded (err=%v)", code, data, err)
+	}
+	if strings.Contains(err.Error(), "run launcher:") {
+		t.Fatalf("the owner-facing error must be the localized refusal, not the raw launcher error: %v", err)
+	}
+	if got := len(f.trace("server.stop")); got != 1 {
+		t.Errorf("server.stop count = %d, want exactly 1 recycle", got)
+	}
+	if got := len(f.trace("tab.create")); got != 2 {
+		t.Errorf("tab.create count = %d, want 2 (failed attempt + retried attempt)", got)
+	}
+	if got := len(f.trace("pane.send_input")); got != 2 {
+		t.Errorf("pane.send_input count = %d, want 2 (one per attempt)", got)
+	}
+}
+
 // pane_not_found from a non-classic host is not recycled: the wrapper only owns the classic herdr server. The
 // herdr-core host has its own client type, so here we assert the classifier and the host gate directly with a
 // herdrHost-less node (testNode has no hosts registry entries).
