@@ -129,6 +129,12 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		return // the supervisor finished its review; only the owner's Pass or feedback settles this check
 	}
 	key := work.UTC().Format(time.RFC3339Nano)
+	// #18675: a deterministic whole-reply "No response requested." sentinel owns its own bounded recovery episode.
+	// Intercept before any generic stop signal (sigUnjudged/sigIdle); the watch planner sends the resume nudges and
+	// the one-time interrupted escalation. The persisted check already records not_done/interrupted.
+	if err == nil && c.sentinelTurn && s.noteSentinelTurn(ctx, t, work) {
+		return
+	}
 	if err == nil && c.Verdict == verdictDone {
 		if s.autoReviewBegin(ctx, t, work, c.Reason) {
 			return // the independent review first; it ends in rework or the wait for review (supervise_autoreview.go)

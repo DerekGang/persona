@@ -1649,7 +1649,8 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 		}
 		s.briefClock(ctx, t, now) // past its brief's clock with no end (task_brief_scope.go)
 		s.signalNativeLoopNoop(ctx, t)
-		s.watchTurn(ctx, t, agents) // a turn that ended with no working heard, or was left half handled (task_turns.go)
+		s.watchTurn(ctx, t, agents)                         // a turn that ended with no working heard, or was left half handled (task_turns.go)
+		s.maybeSentinelRecovery(ctx, t, agents, lists, now) // #18675 bounded resume for the "No response requested." sentinel
 	}
 	if s.expireSupervisionHolds(ctx, now) {
 		s.publish(ctx)

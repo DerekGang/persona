@@ -905,6 +905,10 @@ type taskDoneCheck struct {
 	// reasonKey: the i18n key of the hub's own reason, when it decided without the model (the todo's check says it in
 	// the user's language, task_check.go); "" for the judge's.
 	reasonKey string
+	// sentinelTurn: the final reply was the runtime's whole-reply "No response requested." stand-in (#18675). This is
+	// a deterministic, model-free classification used by the bounded sentinel-recovery planner; it is deliberately not
+	// part of the persisted TodoCheck wire verdict (the check stays not_done with the interrupted reason).
+	sentinelTurn bool
 	// A supervisor can look up candidates for these panes when it receives the notice.
 	unlinked []unlinkedPane
 }
@@ -1262,6 +1266,16 @@ func taskDoneWithoutModel(replies []taskDoneReply, sideTurnBlocked bool) (c task
 			c.Verdict, c.Reason, c.reasonKey = verdictNotDone, interruptedSummary, checkReasonInterrupted
 			return c, true
 		}
+	}
+	// #18675: a supervised turn that ends on the runtime's whole-reply "No response requested." sentinel (often after
+	// an interrupted tool call or an OOM cascade) is a known abnormal non-completion, not an ambiguous unsure verdict.
+	// Classify it deterministically so the bounded sentinel-recovery planner can resume the task; the persisted check
+	// stays not_done with the interrupted reason and no new wire verdict is introduced. A phrase embedded in a real
+	// answer is not a whole-reply placeholder and falls through to the judge.
+	if len(replies) > 0 && transcript.ReplyPlaceholder(replies[len(replies)-1].Text) {
+		c.Verdict, c.Reason, c.reasonKey = verdictNotDone, interruptedSummary, checkReasonInterrupted
+		c.sentinelTurn = true
+		return c, true
 	}
 	return c, false
 }

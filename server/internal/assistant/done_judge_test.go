@@ -43,18 +43,26 @@ func TestTaskDoneWithoutModel(t *testing.T) {
 		verdict     string
 		reason      string
 		wantReplies int
+		wantSentinel bool
 	}{
-		{"side conversation without evidence", []taskDoneReply{merged}, true, true, verdictNotDone, verdictWords[verdictNotDone], 1},
-		{"no reply", nil, false, true, verdictUnsure, "没读到 Agent 的回复", 0}, // i18n-ignore: the verdict's stored reason
-		{"cut off by the model service", []taskDoneReply{merged, doneReply("API Error: 529 overloaded")}, false, true, verdictNotDone, interruptedSummary, 2},
-		{"left to the model", []taskDoneReply{merged}, false, false, "", "", 1},
+		{"side conversation without evidence", []taskDoneReply{merged}, true, true, verdictNotDone, verdictWords[verdictNotDone], 1, false},
+		{"no reply", nil, false, true, verdictUnsure, "没读到 Agent 的回复", 0, false}, // i18n-ignore: the verdict's stored reason
+		{"cut off by the model service", []taskDoneReply{merged, doneReply("API Error: 529 overloaded")}, false, true, verdictNotDone, interruptedSummary, 2, false},
+		{"left to the model", []taskDoneReply{merged}, false, false, "", "", 1, false},
+		{"sentinel no response requested", []taskDoneReply{merged, doneReply("No response requested.")}, false, true, verdictNotDone, interruptedSummary, 2, true},
+		{"sentinel variants", []taskDoneReply{doneReply("  no content ")}, false, true, verdictNotDone, interruptedSummary, 1, true},
+		{"sentinel bracketed", []taskDoneReply{doneReply("[no content]")}, false, true, verdictNotDone, interruptedSummary, 1, true},
+		{"phrase embedded in a real answer is not a sentinel", []taskDoneReply{doneReply("No response requested. That is what the log said: the build passed.")}, false, false, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, ok := taskDoneWithoutModel(tc.replies, tc.blocked)
 			if ok != tc.ok || c.Verdict != tc.verdict || c.Reason != tc.reason || c.Replies != tc.wantReplies {
 				t.Fatalf("got %+v ok=%v, want verdict %q reason %q replies %d ok=%v", c, ok, tc.verdict, tc.reason, tc.wantReplies, tc.ok)
 			}
-			if len(tc.replies) > 0 && !c.Signals.MergedPR {
+			if c.sentinelTurn != tc.wantSentinel {
+				t.Fatalf("sentinelTurn = %v, want %v", c.sentinelTurn, tc.wantSentinel)
+			}
+			if len(tc.replies) > 0 && !c.Signals.MergedPR && tc.name == "side conversation without evidence" {
 				t.Fatalf("signals = %+v: a merged PR link is a hint whatever the verdict", c.Signals)
 			}
 		})
