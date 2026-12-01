@@ -1158,7 +1158,9 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 		return c, nil
 	}
 	replies, sideTurnBlocked, unlinked := s.taskReplies(ctx, t)
-	if c, ok := taskDoneWithoutModel(replies, sideTurnBlocked); ok {
+	// The sentinel short-circuit is gated by the #18675 recovery switch: when it is off the sentinel reply goes
+	// through the model judge and the historical unsure→sigUnjudged path, exactly as documented.
+	if c, ok := taskDoneWithoutModel(replies, sideTurnBlocked, s.sentinelRecoveryEnabled(ctx)); ok {
 		if c.reasonKey == checkReasonNoReply && len(unlinked) > 0 {
 			c.reasonKey = checkReasonAgyUnlinked
 			c.Reason = i18n.T(s.lang(ctx), c.reasonKey)
@@ -1251,7 +1253,9 @@ type taskDoneInput struct {
 
 // taskDoneWithoutModel is the verdict given before any model is asked: a reply from a side conversation with no
 // evidence for this task, no reply at all, or a turn the model service cut off. ok false: the model decides.
-func taskDoneWithoutModel(replies []taskDoneReply, sideTurnBlocked bool) (c taskDoneCheck, ok bool) {
+// sentinelEnabled gates the #18675 whole-reply "No response requested." classification; when false that reply is
+// left to the model so the operator off-switch restores the legacy judgment path.
+func taskDoneWithoutModel(replies []taskDoneReply, sideTurnBlocked, sentinelEnabled bool) (c taskDoneCheck, ok bool) {
 	c = taskDoneCheck{Replies: len(replies), Signals: doneSignals(replies)}
 	if sideTurnBlocked {
 		c.Verdict, c.Reason, c.reasonKey = verdictNotDone, verdictWords[verdictNotDone], checkReasonSideTurn
@@ -1272,7 +1276,7 @@ func taskDoneWithoutModel(replies []taskDoneReply, sideTurnBlocked bool) (c task
 	// Classify it deterministically so the bounded sentinel-recovery planner can resume the task; the persisted check
 	// stays not_done with the interrupted reason and no new wire verdict is introduced. A phrase embedded in a real
 	// answer is not a whole-reply placeholder and falls through to the judge.
-	if len(replies) > 0 && transcript.ReplyPlaceholder(replies[len(replies)-1].Text) {
+	if sentinelEnabled && len(replies) > 0 && transcript.ReplyPlaceholder(replies[len(replies)-1].Text) {
 		c.Verdict, c.Reason, c.reasonKey = verdictNotDone, interruptedSummary, checkReasonInterrupted
 		c.sentinelTurn = true
 		return c, true

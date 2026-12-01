@@ -356,6 +356,7 @@ type superviseBook struct {
 	routingMu   sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
 	mu          sync.Mutex
 	writeMu     sync.Mutex        // one ledger write at a time (updateSupervision)
+	sentinelMu  sync.Mutex        // serializes read-modify-write of the #18675 sentinel recovery budget document
 	roundEpochs map[string]uint64 // by todo, protected by writeMu; distinguishes a new round from a scope's state reset
 	digestMu    sync.Mutex        // one whole digest, including todo and durable-pending restoration; teardown drains it
 	dedupMu     sync.Mutex        // serializes digest reservations and delivery
@@ -1520,9 +1521,10 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	if err := s.replayTodoOutbox(ctx); err != nil {
 		s.logf("to-do Outbox: replay: %v", err)
 	}
-	lists := machineSessions{}     // each machine listed once for all the supervised tasks (#3029)
-	history := s.planHistoryOnce() // and the plans read once, when a task's start needs them (start_remedy.go)
-	s.backfillBriefs(ctx, tasks)   // tasks from before briefs get one from what they still have (task_brief.go)
+	lists := machineSessions{}                 // each machine listed once for all the supervised tasks (#3029)
+	history := s.planHistoryOnce()             // and the plans read once, when a task's start needs them (start_remedy.go)
+	sentinelDoc := s.loadSentinelRecovery(ctx) // #18675: the sentinel budget is one shared settings row; read once per sweep
+	s.backfillBriefs(ctx, tasks)               // tasks from before briefs get one from what they still have (task_brief.go)
 	groups := allStoppedTaskGroups(tasks)
 	cfg := s.settings(ctx)
 	todosV2 := cfg.todosV2On()
@@ -1649,8 +1651,8 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 		}
 		s.briefClock(ctx, t, now) // past its brief's clock with no end (task_brief_scope.go)
 		s.signalNativeLoopNoop(ctx, t)
-		s.watchTurn(ctx, t, agents)                         // a turn that ended with no working heard, or was left half handled (task_turns.go)
-		s.maybeSentinelRecovery(ctx, t, agents, lists, now) // #18675 bounded resume for the "No response requested." sentinel
+		s.watchTurn(ctx, t, agents)                                         // a turn that ended with no working heard, or was left half handled (task_turns.go)
+		s.maybeSentinelRecoveryDoc(ctx, t, agents, lists, now, sentinelDoc) // #18675 bounded resume for the sentinel
 	}
 	if s.expireSupervisionHolds(ctx, now) {
 		s.publish(ctx)

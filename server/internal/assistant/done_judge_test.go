@@ -36,13 +36,13 @@ func TestTaskDoneWithoutModel(t *testing.T) {
 	merged := doneReply("Merged https://github.com/example/app/pull/7 into main.")
 	merged.pr = "https://github.com/example/app/pull/7"
 	for _, tc := range []struct {
-		name        string
-		replies     []taskDoneReply
-		blocked     bool
-		ok          bool
-		verdict     string
-		reason      string
-		wantReplies int
+		name         string
+		replies      []taskDoneReply
+		blocked      bool
+		ok           bool
+		verdict      string
+		reason       string
+		wantReplies  int
 		wantSentinel bool
 	}{
 		{"side conversation without evidence", []taskDoneReply{merged}, true, true, verdictNotDone, verdictWords[verdictNotDone], 1, false},
@@ -55,7 +55,7 @@ func TestTaskDoneWithoutModel(t *testing.T) {
 		{"phrase embedded in a real answer is not a sentinel", []taskDoneReply{doneReply("No response requested. That is what the log said: the build passed.")}, false, false, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, ok := taskDoneWithoutModel(tc.replies, tc.blocked)
+			c, ok := taskDoneWithoutModel(tc.replies, tc.blocked, true)
 			if ok != tc.ok || c.Verdict != tc.verdict || c.Reason != tc.reason || c.Replies != tc.wantReplies {
 				t.Fatalf("got %+v ok=%v, want verdict %q reason %q replies %d ok=%v", c, ok, tc.verdict, tc.reason, tc.wantReplies, tc.ok)
 			}
@@ -66,6 +66,27 @@ func TestTaskDoneWithoutModel(t *testing.T) {
 				t.Fatalf("signals = %+v: a merged PR link is a hint whatever the verdict", c.Signals)
 			}
 		})
+	}
+}
+
+func TestTaskDoneWithoutModelSentinelGate(t *testing.T) {
+	sentinel := []taskDoneReply{doneReply("No response requested.")}
+	// Switch on (the default in production): the sentinel is decided without the model.
+	c, ok := taskDoneWithoutModel(sentinel, false, true)
+	if !ok || !c.sentinelTurn || c.Verdict != verdictNotDone {
+		t.Fatalf("enabled: c=%+v ok=%v, want sentinel not_done short-circuit", c, ok)
+	}
+	// Switch off: the same reply is left to the model judge, restoring the legacy path.
+	c, ok = taskDoneWithoutModel(sentinel, false, false)
+	if ok || c.sentinelTurn {
+		t.Fatalf("disabled: c=%+v ok=%v, want the sentinel to fall through to the model", c, ok)
+	}
+	// The unrelated deterministic branches still fire regardless of the sentinel gate.
+	if _, ok := taskDoneWithoutModel(nil, false, false); !ok {
+		t.Fatal("no-reply branch must still short-circuit with the sentinel gate off")
+	}
+	if _, ok := taskDoneWithoutModel([]taskDoneReply{doneReply("API Error: 529")}, false, false); !ok {
+		t.Fatal("cutoff branch must still short-circuit with the sentinel gate off")
 	}
 }
 

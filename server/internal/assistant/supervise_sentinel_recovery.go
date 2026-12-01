@@ -15,21 +15,26 @@ import (
 // unsure path raises sigUnjudged, after which the task sits idle until a human sends a follow-up.
 //
 // The recovery is deliberately narrow and model-free:
-//   - the sentinel is classified in taskDoneWithoutModel (done.go) via transcript.ReplyPlaceholder;
-//   - a durable per-task episode budget (settings KV, no migration) allows at most sentinelRecoveryMaxNudges automatic
-//     resume nudges;
-//   - the supervision watch sends each nudge through the supervised-task native send path (sendToTask, which resumes a
-//     stopped agent);
+//   - the sentinel is classified in taskDoneWithoutModel (done.go) via transcript.ReplyPlaceholder, and only when the
+//     feature switch is on (so turning it off restores the legacy model-judged sigUnjudged path);
+//   - a durable per-task episode budget (settings KV, no migration) allows at most sentinelRecoveryMaxNudgesDefault
+//     automatic resume nudges;
+//   - the supervision watch loads the budget document once per tick and only touches tasks that have an episode, so
+//     the hot 30s path issues no per-task settings read;
+//   - each nudge is sent through the supervised-task native send path (sendToTask, which resumes a stopped agent);
 //   - when the budget is exhausted by another sentinel/abnormal stop, the existing user-level sigInterrupted signal
 //     tells the owner with a sanitized cause (no new signal kind, so the shared routing/digest contracts are untouched).
 //
-// The episode is reset when the task reaches review/done/closed or a nudge turn produces a substantive outcome.
+// All read-modify-write of the shared budget document is serialized by superviseBook.sentinelMu and reloaded inside the
+// critical section, so the judgment goroutine and the watch loop cannot lose another task's episode via a blind
+// full-document overwrite. The episode is reset when the task reaches review/done/closed or a newer non-sentinel turn
+// supersedes the armed one.
 
 const sentinelRecoveryKey = "assistant.sentinel_recovery"
 
 const (
 	sentinelRecoveryMaxNudgesDefault = 2
-	// sentinelRecoveryGap is the minimum spacing between automatic nudges. Tests override it to 0 via the package var.
+	// sentinelRecoveryGapDefault is the minimum spacing between automatic nudges. Tests override the package var.
 	sentinelRecoveryGapDefault = 60 * time.Second
 	// sentinelRecoveryPromptMarker tags the hub's automatic resume instruction so logs and tests can identify it.
 	sentinelRecoveryPromptMarker = "[sentinel-recovery]"
@@ -62,7 +67,8 @@ type sentinelRecoveryDoc map[string]sentinelEpisode
 var sentinelRecoveryMaxNudges = sentinelRecoveryMaxNudgesDefault
 
 // sentinelRecoveryEnabled reports whether the bounded recovery is on. The setting is unset means on (like the
-// transient retry switch); an explicit false disables the new path and preserves the historical sigUnjudged behavior.
+// transient retry switch); an explicit false disables the deterministic classification and the planner, restoring the
+// historical model-judged sigUnjudged behavior.
 func (s *Service) sentinelRecoveryEnabled(ctx context.Context) bool {
 	cfg := s.settings(ctx)
 	if cfg.SentinelRecovery != nil && !*cfg.SentinelRecovery {
@@ -102,6 +108,8 @@ func (s *Service) loadSentinelRecovery(ctx context.Context) sentinelRecoveryDoc 
 	return doc
 }
 
+// saveSentinelRecovery writes the whole document. Callers that need read-modify-write atomicity use
+// mutateSentinelDoc instead.
 func (s *Service) saveSentinelRecovery(ctx context.Context, doc sentinelRecoveryDoc) {
 	if st := s.store(); st != nil {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -112,9 +120,24 @@ func (s *Service) saveSentinelRecovery(ctx context.Context, doc sentinelRecovery
 	}
 }
 
-// noteSentinelTurn is called from superviseJudged when the deterministic classifier flagged a sentinel final reply.
-// It records/advances the episode budget but performs no RPC under the judgment lock: the watch planner sends nudges.
-// Returns true when the caller should suppress the generic sigUnjudged path (the recovery owns this turn).
+// mutateSentinelDoc serializes a read-modify-write of the shared budget document across the judgment goroutine and the
+// supervision watch loop. The mutator receives a freshly loaded document and returns whether it changed; the write is
+// the blind PutSetting fallback (the process-local mutex makes in-process RMW atomic, matching the
+// supervision_stalls_handled precedent).
+func (s *Service) mutateSentinelDoc(ctx context.Context, mutate func(doc sentinelRecoveryDoc) bool) {
+	b := &s.supervise
+	b.sentinelMu.Lock()
+	defer b.sentinelMu.Unlock()
+	doc := s.loadSentinelRecovery(ctx)
+	if !mutate(doc) {
+		return
+	}
+	s.saveSentinelRecovery(ctx, doc)
+}
+
+// noteSentinelTurn is called from superviseJudged when the gated deterministic classifier flagged a sentinel final
+// reply. It records/advances the episode budget but performs no RPC under the judgment lock: the watch planner sends
+// nudges. Returns true when the caller should suppress the generic stop signal (the recovery owns this turn).
 func (s *Service) noteSentinelTurn(ctx context.Context, t Todo, work time.Time) bool {
 	if !s.sentinelRecoveryEnabled(ctx) || t.DoneAt != nil || t.Supervision == nil {
 		return false
@@ -123,38 +146,47 @@ func (s *Service) noteSentinelTurn(ctx context.Context, t Todo, work time.Time) 
 	if state == reviewPending || state == reviewNeedsUser || state == reviewParked || state == reviewUserCheck || state == reviewTimedOut {
 		return false
 	}
-	doc := s.loadSentinelRecovery(ctx)
-	id := t.ID
-	ep := doc[id]
 	workKey := work.UTC().Format(time.RFC3339Nano)
-	// A sentinel on a new stretch after the previous episode was escalated/reset starts a fresh episode only if the
-	// task is still open and not already escalated for this episode key.
-	if ep.Escalated && ep.EpisodeKey != workKey {
-		ep = sentinelEpisode{}
-	}
-	if ep.EpisodeKey == "" {
-		ep.EpisodeKey = workKey
-	}
-	ep.WorkKey = workKey
-	ep.Pending = true
-	doc[id] = ep
-	s.saveSentinelRecovery(ctx, doc)
-	return true
+	owned := false
+	s.mutateSentinelDoc(ctx, func(doc sentinelRecoveryDoc) bool {
+		id := t.ID
+		ep := doc[id]
+		// A sentinel on a new stretch after the previous episode was escalated starts a fresh episode.
+		if ep.Escalated && ep.EpisodeKey != workKey {
+			ep = sentinelEpisode{}
+		}
+		if ep.EpisodeKey == "" {
+			ep.EpisodeKey = workKey
+		}
+		ep.WorkKey = workKey
+		ep.Pending = true
+		doc[id] = ep
+		owned = true
+		return true
+	})
+	return owned
 }
 
 // clearSentinelRecovery drops the episode for a task once it reaches a terminal/review state or closes.
 func (s *Service) clearSentinelRecovery(ctx context.Context, todoID string) {
-	doc := s.loadSentinelRecovery(ctx)
-	if _, ok := doc[todoID]; !ok {
-		return
-	}
-	delete(doc, todoID)
-	s.saveSentinelRecovery(ctx, doc)
+	s.mutateSentinelDoc(ctx, func(doc sentinelRecoveryDoc) bool {
+		if _, ok := doc[todoID]; !ok {
+			return false
+		}
+		delete(doc, todoID)
+		return true
+	})
 }
 
-// maybeSentinelRecovery is the watch-driven planner: for each open supervised task with a pending sentinel episode it
-// either sends the next bounded resume nudge or, at the cap, emits the one-time interrupted escalation.
+// maybeSentinelRecovery is the test/direct entry: it loads the document itself and delegates to the doc-driven planner.
+// The production watch loads the document once per tick and calls maybeSentinelRecoveryDoc.
 func (s *Service) maybeSentinelRecovery(ctx context.Context, t Todo, agents []proto.Session, lists machineSessions, now time.Time) {
+	s.maybeSentinelRecoveryDoc(ctx, t, agents, lists, now, s.loadSentinelRecovery(ctx))
+}
+
+// maybeSentinelRecoveryDoc is the watch-driven planner for one task using the sweep's preloaded budget document. It
+// either sends the next bounded resume nudge or, at the cap, emits the one-time interrupted escalation.
+func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents []proto.Session, lists machineSessions, now time.Time, doc sentinelRecoveryDoc) {
 	if ctx.Err() != nil || t.DoneAt != nil || t.Supervision == nil {
 		return
 	}
@@ -166,14 +198,12 @@ func (s *Service) maybeSentinelRecovery(ctx context.Context, t Todo, agents []pr
 		s.clearSentinelRecovery(ctx, t.ID)
 		return
 	}
-	doc := s.loadSentinelRecovery(ctx)
-	ep, ok := doc[t.ID]
-	if !ok || (!ep.Pending && !ep.Escalated) {
-		return
-	}
-	// Closed/accepted review or a finished task clears the episode.
 	if t.Supervision.State == reviewAccepted || t.Supervision.State == reviewCancelled {
 		s.clearSentinelRecovery(ctx, t.ID)
+		return
+	}
+	ep, ok := doc[t.ID]
+	if !ok || (!ep.Pending && !ep.Escalated) {
 		return
 	}
 	cap := sentinelRecoveryCap(s.settings(ctx))
@@ -196,10 +226,13 @@ func (s *Service) maybeSentinelRecovery(ctx context.Context, t Todo, agents []pr
 			Session: firstAgentSession(agents),
 			At:      now,
 		})
-		ep.Escalated = true
-		ep.Pending = false
-		doc[t.ID] = ep
-		s.saveSentinelRecovery(ctx, doc)
+		s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+			cur := d[t.ID]
+			cur.Escalated = true
+			cur.Pending = false
+			d[t.ID] = cur
+			return true
+		})
 		return
 	}
 
@@ -208,6 +241,12 @@ func (s *Service) maybeSentinelRecovery(ctx context.Context, t Todo, agents []pr
 	}
 	// Spacing between nudges (tests set the package gap to 0).
 	if !ep.LastAt.IsZero() && now.Sub(ep.LastAt) < sentinelRecoveryGap {
+		return
+	}
+	// Re-validate the originating turn is still the latest stretch: if the armed nudge was delayed and the owner or
+	// another mechanism already resumed the agent into newer non-sentinel work, the stale prompt must not be sent.
+	if s.sentinelTurnSuperseded(ctx, t.ID, ep.WorkKey) {
+		s.clearSentinelRecovery(ctx, t.ID)
 		return
 	}
 	// Only resume when an agent is present, stopped/done and reachable, with no queued or pending owner interaction.
@@ -222,7 +261,6 @@ func (s *Service) maybeSentinelRecovery(ctx context.Context, t Todo, agents []pr
 	}
 
 	prompt := sentinelResumePrompt(ep.Attempts+1, cap)
-	msgID := sentinelRecoveryMsgID(t.ID, ep.EpisodeKey, ep.Attempts+1)
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
 	if _, err := s.sendToTask(sendCtx, t, prompt); err != nil {
@@ -230,13 +268,39 @@ func (s *Service) maybeSentinelRecovery(ctx context.Context, t Todo, agents []pr
 		// Leave Pending true so the next sweep retries; do not count an unsent nudge.
 		return
 	}
-	ep.Attempts++
-	ep.Pending = false
-	ep.LastAt = now
-	ep.LastMsgID = msgID
-	doc[t.ID] = ep
-	s.saveSentinelRecovery(ctx, doc)
-	s.logf("sentinel recovery: task %s sent resume nudge %d/%d", t.ID, ep.Attempts, cap)
+	now = time.Now().UTC()
+	s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+		cur := d[t.ID]
+		cur.Attempts++
+		cur.Pending = false
+		cur.LastAt = now
+		cur.LastMsgID = sentinelRecoveryMsgID(t.ID, cur.EpisodeKey, cur.Attempts)
+		d[t.ID] = cur
+		return true
+	})
+	s.logf("sentinel recovery: task %s sent resume nudge %d/%d", t.ID, ep.Attempts+1, cap)
+}
+
+// sentinelTurnSuperseded reports whether the episode's originating work turn is no longer the task's latest judged
+// turn and that newer turn produced a non-sentinel outcome. The turn ledger is absent in storeless unit harnesses, in
+// which case there is no evidence of supersession and the nudge proceeds.
+func (s *Service) sentinelTurnSuperseded(ctx context.Context, todoID, workKey string) bool {
+	if workKey == "" {
+		return false
+	}
+	turn, ok := s.turnOf(ctx, todoID)
+	if !ok || turn.Work.IsZero() {
+		return false
+	}
+	if turn.Work.UTC().Format(time.RFC3339Nano) == workKey {
+		return false
+	}
+	// A newer turn exists. If it was judged and its check is not the sentinel classification, the armed nudge is stale.
+	if turn.Judged != nil && !turn.Judged.Check.sentinelTurn {
+		return true
+	}
+	// A newer turn that is still running or unjudged is not yet a completed replacement; keep the nudge armed.
+	return false
 }
 
 // sentinelAgentReady reports whether the task has a reachable agent that is not actively working and has no queued

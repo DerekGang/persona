@@ -197,6 +197,43 @@ func TestSentinelRecoveryDisabled(t *testing.T) {
 	}
 }
 
+// A delayed first nudge whose originating turn has been superseded by a newer, non-sentinel judged turn is dropped
+// (the stale prompt must not be sent) and the episode is cleared (review P3).
+func TestSentinelRecoveryDropsStaleArmedNudge(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	oldWork := time.Now().Add(-time.Hour).UTC()
+	newWork := time.Now().UTC()
+	// Seed the turn ledger with a newer turn that was judged as a normal (non-sentinel) outcome. Mark the ledger
+	// loaded so turnOf reads this in-memory seed instead of reloading the (empty) store document.
+	b := &s.tasks.turns
+	b.mu.Lock()
+	b.loaded = true
+	if b.doc.Turns == nil {
+		b.doc.Turns = map[string]taskTurn{}
+	}
+	b.doc.Turns[todo.ID] = taskTurn{
+		State:  turnDone,
+		Work:   newWork,
+		Judged: &turnJudged{Check: taskDoneCheck{Verdict: verdictNotDone}},
+	}
+	b.mu.Unlock()
+	doc := sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: oldWork.Format(time.RFC3339Nano), WorkKey: oldWork.Format(time.RFC3339Nano), Pending: true,
+	}}
+	s.saveSentinelRecovery(ctx, doc)
+
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), machineSessions{}, time.Now())
+
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("stale armed nudge must not be sent after a newer non-sentinel turn, got %v", sent)
+	}
+	if got := sentinelBudget(t, s); len(got) != 0 {
+		t.Fatalf("stale episode should be cleared, got %+v", got)
+	}
+}
+
 // The cap is clamped to [1,3] and defaults to 2.
 func TestSentinelRecoveryCapClamp(t *testing.T) {
 	if got := sentinelRecoveryCap(Settings{}); got != sentinelRecoveryMaxNudgesDefault {
