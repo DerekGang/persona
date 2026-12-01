@@ -317,12 +317,16 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 	if stoppedAgent(target) {
 		if _, err := s.resumeStoppedTaskAgent(sendCtx, t, target, prompt); err != nil {
 			s.logf("sentinel recovery: task %s resume nudge %d refused/failed: %v", t.ID, ep.Attempts+1, err)
-			// A refused resume is a terminal guard outcome: count the attempt so the cap/escalation is reached instead
-			// of retrying the same refused resume forever with Pending stuck (#19627 review r3 P1).
+			// A refused resume is a failed recovery attempt: count it against the budget AND keep the episode armed
+			// (Pending stays true). Clearing Pending here would park the episode in the Pending=false/Escalated=false
+			// state that the sweep entry guard drops before the cap branch, making the one-time escalation unreachable
+			// and stranding the task with its ordinary stop signal already suppressed (#19627 self-review r5;
+			// reproduced by a two-sweep probe). LastAt applies the spacing to the retry; at the cap the next fresh-doc
+			// sweep emits the escalation before the spacing gate.
 			s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
 				cur := d[t.ID]
 				cur.Attempts++
-				cur.Pending = false
+				cur.Pending = true
 				cur.LastAt = time.Now().UTC()
 				d[t.ID] = cur
 				return true

@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -281,7 +282,9 @@ func TestSentinelRecoveryMultiAgentTargeting(t *testing.T) {
 
 // Round-3 P1: when the target session is a read-only stopped agent (OOM/self-exit/restart), a plain session.send is
 // refused; the planner must route through the guarded resume path (session.start) and count the attempt, instead of
-// leaving Pending stuck and spinning.
+// leaving Pending stuck and spinning. In the unit harness resumeAllowed refuses because the fake session carries no
+// stop cause (an old node); the planner logs that refusal and, per the r5 correction, keeps the episode armed so the
+// cap escalation remains reachable on later sweeps.
 func TestSentinelRecoveryResumesStoppedTarget(t *testing.T) {
 	withSentinelGap(t, 0)
 	s, f, todo := newSentinelService(t)
@@ -294,11 +297,92 @@ func TestSentinelRecoveryResumesStoppedTarget(t *testing.T) {
 
 	s.maybeSentinelRecovery(ctx, todo, []proto.Session{stopped}, machineSessions{}, time.Now())
 
-	// The resume path issues a session.start (resumeAndSend), not a bare DeviceSessionSend.
+	// The resume path is attempted (the fake records the session.start route; the guard's refusal is logged).
 	waitFor(t, "the resume session.start", func() bool { return len(startCalls(f)) >= 1 })
 	ep := sentinelBudget(t, s)[todo.ID]
-	if ep.Attempts != 1 || ep.Pending {
-		t.Fatalf("episode after stopped resume = %+v, want attempts 1 pending false", ep)
+	if ep.Attempts != 1 {
+		t.Fatalf("episode after stopped resume refusal = %+v, want attempts 1", ep)
+	}
+	if !ep.Pending || ep.Escalated {
+		t.Fatalf("a refused resume below the cap must keep the episode armed (Pending=true, Escalated=false), got %+v", ep)
+	}
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("a stopped target must not receive a bare DeviceSessionSend, got %v", sent)
+	}
+}
+
+// r5 self-review regression (found by an adversarial two-sweep probe): a refused stopped-resume used to write
+// Pending=false with Attempts advanced. The sweep entry guard drops exactly Pending=false/Escalated=false episodes
+// before the cap branch, so with cap=1 the one-time escalation was unreachable and the task was stranded after the
+// normal stop signal had been suppressed. A refused attempt must stay armed; the next fresh-doc sweep then reaches
+// the cap branch and emits the single interrupted escalation.
+func TestSentinelRecoveryRefusedResumeConvergesToEscalation(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	capOne := 1
+	setSettings(t, s, func(v *Settings) { v.SentinelRecoveryMaxNudges = &capOne })
+	stopped := proto.Session{SessionID: "s1", MachineID: "box", Agent: "claude", Status: proto.StatusInterrupted, State: proto.StateUnknown}
+	f.setSessions("box", stopped)
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep1", WorkKey: "w1", Pending: true,
+	}})
+	agents := []proto.Session{stopped}
+
+	// Sweep 1: resume guard refuses (fake session has no stop cause); attempt counted, episode stays armed at cap.
+	s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now())
+	ep := sentinelBudget(t, s)[todo.ID]
+	if ep.Attempts != 1 || !ep.Pending || ep.Escalated {
+		t.Fatalf("after refused attempt = %+v, want attempts 1 pending true escalated false", ep)
+	}
+
+	// Sweep 2 with a freshly loaded document, exactly as production superviseWatch does each tick: the cap branch
+	// must now fire the escalation instead of the entry guard parking the episode. The escalation is queued as a
+	// supervision signal and rendered into the main conversation's digest (the same notice path the cap test pins).
+	doc2 := s.loadSentinelRecovery(ctx)
+	s.maybeSentinelRecoveryDoc(ctx, todo, agents, machineSessions{}, time.Now().Add(time.Second), doc2)
+	var escNotice string
+	waitFor(t, "the exhausted escalation notice", func() bool {
+		for _, n := range f.notices() {
+			if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "No response requested.") {
+				escNotice = n
+				return true
+			}
+		}
+		return false
+	})
+	if !strings.Contains(escNotice, strconv.Itoa(capOne)) {
+		t.Fatalf("escalation notice should carry the attempt count %d: %q", capOne, escNotice)
+	}
+	ep = sentinelBudget(t, s)[todo.ID]
+	if !ep.Escalated || ep.Pending {
+		t.Fatalf("after cap sweep = %+v, want escalated true pending false", ep)
+	}
+
+	// Sweep 3: the durable Escalated flag suppresses a duplicate emission; the digest may be gathered asynchronously,
+	// so give the repeat sweep a moment and count rendered interrupted notices (exactly one escalation).
+	s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now().Add(2*time.Second))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		count := 0
+		for _, n := range f.notices() {
+			if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "No response requested.") {
+				count++
+			}
+		}
+		if count == 1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	count := 0
+	for _, n := range f.notices() {
+		if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "No response requested.") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("escalation notice count after a repeat sweep = %d, want exactly 1; notices=%v", count, f.notices())
 	}
 }
 
