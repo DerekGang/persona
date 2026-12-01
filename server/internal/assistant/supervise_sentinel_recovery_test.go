@@ -279,6 +279,53 @@ func TestSentinelRecoveryMultiAgentTargeting(t *testing.T) {
 	}
 }
 
+// Round-3 P1: when the target session is a read-only stopped agent (OOM/self-exit/restart), a plain session.send is
+// refused; the planner must route through the guarded resume path (session.start) and count the attempt, instead of
+// leaving Pending stuck and spinning.
+func TestSentinelRecoveryResumesStoppedTarget(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	stopped := proto.Session{SessionID: "s1", MachineID: "box", Agent: "claude", Status: proto.StatusInterrupted, State: proto.StateUnknown}
+	f.setSessions("box", stopped)
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep", WorkKey: "w", Pending: true, ReopenedAt: "",
+	}})
+
+	s.maybeSentinelRecovery(ctx, todo, []proto.Session{stopped}, machineSessions{}, time.Now())
+
+	// The resume path issues a session.start (resumeAndSend), not a bare DeviceSessionSend.
+	waitFor(t, "the resume session.start", func() bool { return len(startCalls(f)) >= 1 })
+	ep := sentinelBudget(t, s)[todo.ID]
+	if ep.Attempts != 1 || ep.Pending {
+		t.Fatalf("episode after stopped resume = %+v, want attempts 1 pending false", ep)
+	}
+}
+
+// Round-3 P2: an episode armed before the task was closed and reopened carries the old ReopenedAt generation; after
+// reopen the planner must discard it instead of nudging the new stretch.
+func TestSentinelRecoveryDropsEpisodeAfterReopen(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	oldGen := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	// Simulate the task having been reopened with a newer ReopenedAt.
+	reopened := time.Now().UTC()
+	todo.ReopenedAt = &reopened
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "old", WorkKey: "old-w", Pending: true, ReopenedAt: oldGen,
+	}})
+
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), machineSessions{}, time.Now())
+
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("stale episode after reopen must not send a nudge, got %v", sent)
+	}
+	if got := sentinelBudget(t, s); len(got) != 0 {
+		t.Fatalf("stale episode should be cleared on reopen generation change, got %+v", got)
+	}
+}
+
 // The cap is clamped to [1,3] and defaults to 2.
 func TestSentinelRecoveryCapClamp(t *testing.T) {
 	if got := sentinelRecoveryCap(Settings{}); got != sentinelRecoveryMaxNudgesDefault {

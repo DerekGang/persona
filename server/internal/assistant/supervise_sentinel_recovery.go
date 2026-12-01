@@ -60,6 +60,10 @@ type sentinelEpisode struct {
 	LastAt time.Time `json:"last_at,omitempty"`
 	// LastMsgID is the stable client message id of the last nudge (idempotency/debug).
 	LastMsgID string `json:"last_msg_id,omitempty"`
+	// ReopenedAt is the task's ReopenedAt generation captured when the episode was armed (RFC3339Nano, "" when
+	// nil). If the task is closed and later reopened, ReopenedAt changes and the stale episode is discarded instead
+	// of nudging the reopened stretch without a new sentinel (#19627 review round 3 P2).
+	ReopenedAt string `json:"reopened_at,omitempty"`
 }
 
 type sentinelRecoveryDoc map[string]sentinelEpisode
@@ -148,6 +152,10 @@ func (s *Service) noteSentinelTurn(ctx context.Context, t Todo, work time.Time) 
 		return false
 	}
 	workKey := work.UTC().Format(time.RFC3339Nano)
+	reopenedGen := ""
+	if t.ReopenedAt != nil {
+		reopenedGen = t.ReopenedAt.UTC().Format(time.RFC3339Nano)
+	}
 	owned := false
 	s.mutateSentinelDoc(ctx, func(doc sentinelRecoveryDoc) bool {
 		id := t.ID
@@ -160,6 +168,7 @@ func (s *Service) noteSentinelTurn(ctx context.Context, t Todo, work time.Time) 
 			ep.EpisodeKey = workKey
 		}
 		ep.WorkKey = workKey
+		ep.ReopenedAt = reopenedGen
 		ep.Pending = true
 		doc[id] = ep
 		owned = true
@@ -205,6 +214,16 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 	}
 	ep, ok := doc[t.ID]
 	if !ok || (!ep.Pending && !ep.Escalated) {
+		return
+	}
+	// Generation guard (#19627 r3 P2): if the task was closed after the episode was armed and then reopened, its
+	// ReopenedAt advances; the old episode belongs to the closed stretch and must not nudge the new one.
+	currentReopened := ""
+	if t.ReopenedAt != nil {
+		currentReopened = t.ReopenedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if ep.ReopenedAt != currentReopened {
+		s.clearSentinelRecovery(ctx, t.ID)
 		return
 	}
 	cap := sentinelRecoveryCap(s.settings(ctx))
@@ -268,21 +287,42 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		Attempt: ep.Attempts + 1,
 		Cap:     cap,
 	})
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
 	defer cancel()
-	// Send directly to the settled target session (machine+sid) with a stable id, rather than sendToTask's
-	// pickTaskAgent ranking, so the nudge never lands on a busy sibling. This is the same DeviceSessionSend path the
-	// supervised recovery uses elsewhere (sendWorkText / recoveryDelivery.send).
 	msgID := sentinelRecoveryMsgID(t.ID, ep.EpisodeKey, ep.Attempts+1)
-	params := map[string]any{
-		"session_id":    target.SessionID,
-		"text":          prompt,
-		"client_msg_id": msgID,
-	}
-	if err := s.call(sendCtx, target.MachineID, DeviceSessionSend, params, nil); err != nil {
-		s.logf("sentinel recovery: task %s nudge %d failed: %v", t.ID, ep.Attempts+1, err)
-		// Leave Pending true so the next sweep retries; do not count an unsent nudge.
-		return
+	// The sentinel often follows an OOM/self-exit/restart that leaves the terminal agent in the read-only stopped
+	// state (agent_stopped refuses a plain session.send). Route such a target through the guarded supervisor resume
+	// path (resumeAllowed + session.start + send), the same path a rework uses; if supervisor resume is not allowed the
+	// error is returned and the episode stays armed for the cap/escalation path rather than spinning on a dead send.
+	if stoppedAgent(target) {
+		if _, err := s.resumeStoppedTaskAgent(sendCtx, t, target, prompt); err != nil {
+			s.logf("sentinel recovery: task %s resume nudge %d refused/failed: %v", t.ID, ep.Attempts+1, err)
+			// A refused resume is a terminal guard outcome: count the attempt so the cap/escalation is reached instead
+			// of retrying the same refused resume forever with Pending stuck (#19627 review r3 P1).
+			s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+				cur := d[t.ID]
+				cur.Attempts++
+				cur.Pending = false
+				cur.LastAt = time.Now().UTC()
+				d[t.ID] = cur
+				return true
+			})
+			return
+		}
+	} else {
+		// Send directly to the settled target session (machine+sid) with a stable id, rather than sendToTask's
+		// pickTaskAgent ranking, so the nudge never lands on a busy sibling. This is the same DeviceSessionSend path
+		// the supervised recovery uses elsewhere (sendWorkText / recoveryDelivery.send).
+		params := map[string]any{
+			"session_id":    target.SessionID,
+			"text":          prompt,
+			"client_msg_id": msgID,
+		}
+		if err := s.call(sendCtx, target.MachineID, DeviceSessionSend, params, nil); err != nil {
+			s.logf("sentinel recovery: task %s nudge %d failed: %v", t.ID, ep.Attempts+1, err)
+			// Leave Pending true so the next sweep retries; do not count an unsent nudge.
+			return
+		}
 	}
 	now = time.Now().UTC()
 	s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
