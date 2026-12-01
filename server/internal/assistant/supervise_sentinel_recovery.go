@@ -249,21 +249,32 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		s.clearSentinelRecovery(ctx, t.ID)
 		return
 	}
-	// Only resume when an agent is present, stopped/done and reachable, with no queued or pending owner interaction.
-	if !sentinelAgentReady(t, agents, lists) {
+	// Require EVERY active agent of the task to be settled (not working / not waiting on the owner / no queued or
+	// pending interaction) and reachable. With multiple agents, sending via sendToTask would let pickTaskAgent rank a
+	// busy needs_you/working session above an idle one and inject the automatic nudge into an active turn, spending the
+	// budget on the wrong session (#19627 review round 2). When all are settled we target the originating/idle session
+	// explicitly below.
+	target, ready := sentinelReadyTarget(t, agents, lists)
+	if !ready {
 		return
 	}
 	if s.reporterStopped(ctx, t.Origin) {
-		return
-	}
-	if s.hasPendingInteraction(agents) {
 		return
 	}
 
 	prompt := sentinelResumePrompt(ep.Attempts+1, cap)
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
-	if _, err := s.sendToTask(sendCtx, t, prompt); err != nil {
+	// Send directly to the settled target session (machine+sid) with a stable id, rather than sendToTask's
+	// pickTaskAgent ranking, so the nudge never lands on a busy sibling. This is the same DeviceSessionSend path the
+	// supervised recovery uses elsewhere (sendWorkText / recoveryDelivery.send).
+	msgID := sentinelRecoveryMsgID(t.ID, ep.EpisodeKey, ep.Attempts+1)
+	params := map[string]any{
+		"session_id":    target.SessionID,
+		"text":          prompt,
+		"client_msg_id": msgID,
+	}
+	if err := s.call(sendCtx, target.MachineID, DeviceSessionSend, params, nil); err != nil {
 		s.logf("sentinel recovery: task %s nudge %d failed: %v", t.ID, ep.Attempts+1, err)
 		// Leave Pending true so the next sweep retries; do not count an unsent nudge.
 		return
@@ -274,11 +285,11 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		cur.Attempts++
 		cur.Pending = false
 		cur.LastAt = now
-		cur.LastMsgID = sentinelRecoveryMsgID(t.ID, cur.EpisodeKey, cur.Attempts)
+		cur.LastMsgID = msgID
 		d[t.ID] = cur
 		return true
 	})
-	s.logf("sentinel recovery: task %s sent resume nudge %d/%d", t.ID, ep.Attempts+1, cap)
+	s.logf("sentinel recovery: task %s sent resume nudge %d/%d to %s/%s", t.ID, ep.Attempts+1, cap, target.MachineID, target.SessionID)
 }
 
 // sentinelTurnSuperseded reports whether the episode's originating work turn is no longer the task's latest judged
@@ -303,20 +314,29 @@ func (s *Service) sentinelTurnSuperseded(ctx context.Context, todoID, workKey st
 	return false
 }
 
-// sentinelAgentReady reports whether the task has a reachable agent that is not actively working and has no queued
-// work, so a resume nudge is meaningful and will not pile onto a running turn.
-func sentinelAgentReady(t Todo, agents []proto.Session, lists machineSessions) bool {
+// sentinelReadyTarget returns the session the resume nudge should target and whether every active agent of the task
+// is settled and reachable. The target is the most recently updated settled agent (the one that produced the sentinel
+// turn in the single-agent case); with multiple agents, if ANY session is working / needs-you / has queued or pending
+// work, the planner waits rather than injecting into an active turn or letting pickTaskAgent rank the busy session.
+func sentinelReadyTarget(t Todo, agents []proto.Session, lists machineSessions) (proto.Session, bool) {
 	if len(agents) == 0 || !cardlessAgentsReachable(t, lists) {
-		return false
+		return proto.Session{}, false
 	}
+	var target proto.Session
+	var haveTarget bool
 	for _, c := range agents {
 		if c.State == proto.StateWorking || strings.EqualFold(strings.TrimSpace(c.Status), proto.StatusWorking) ||
-			c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || len(c.Queued) > 0 {
-			continue
+			c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || len(c.Queued) > 0 || c.Starting {
+			return proto.Session{}, false
 		}
-		return true
+		if !haveTarget || c.UpdatedAt.After(target.UpdatedAt) {
+			target, haveTarget = c, true
+		}
 	}
-	return false
+	if !haveTarget {
+		return proto.Session{}, false
+	}
+	return target, true
 }
 
 func (s *Service) hasPendingInteraction(agents []proto.Session) bool {

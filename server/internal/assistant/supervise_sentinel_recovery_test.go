@@ -234,6 +234,50 @@ func TestSentinelRecoveryDropsStaleArmedNudge(t *testing.T) {
 	}
 }
 
+// Round-2 ARK P2: with multiple agents, a busy sibling (working / needs-you) must block the nudge entirely rather
+// than let pickTaskAgent route the automatic instruction into the active/owner-waiting session; when all are settled
+// the nudge is sent directly to the most recently updated idle target.
+func TestSentinelRecoveryMultiAgentTargeting(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	old := time.Now().Add(-time.Minute)
+	newer := time.Now()
+
+	// One working sibling + one idle: the guard waits, no send.
+	busy := []proto.Session{
+		{SessionID: "s1", MachineID: "box", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread, UpdatedAt: old},
+		{SessionID: "s2", MachineID: "box", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: newer},
+	}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{EpisodeKey: "ep", WorkKey: "w", Pending: true}})
+	s.maybeSentinelRecovery(ctx, todo, busy, machineSessions{}, time.Now())
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("busy sibling must block the nudge, got %d sends", len(sent))
+	}
+	if ep := sentinelBudget(t, s)[todo.ID]; !ep.Pending || ep.Attempts != 0 {
+		t.Fatalf("episode should stay armed at 0 attempts, got %+v", ep)
+	}
+
+	// All settled: target is the most recently updated idle session s2, and the send carries its session id.
+	f.agentSent = nil
+	idle := []proto.Session{
+		{SessionID: "s1", MachineID: "box", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread, UpdatedAt: old},
+		{SessionID: "s2", MachineID: "box", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread, UpdatedAt: newer},
+	}
+	s.maybeSentinelRecovery(ctx, todo, idle, machineSessions{}, time.Now())
+	waitFor(t, "the nudge to the idle target", func() bool { return len(f.agentSent) == 1 })
+	params := f.agentSent[0]
+	if sid, _ := params["session_id"].(string); sid != "s2" {
+		t.Fatalf("nudge target session = %v, want s2 (most recent settled)", params["session_id"])
+	}
+	if mid, _ := params["client_msg_id"].(string); !strings.Contains(mid, "sentinel-recovery:"+todo.ID+":ep:1") {
+		t.Fatalf("client_msg_id = %q", mid)
+	}
+	if ep := sentinelBudget(t, s)[todo.ID]; ep.Attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", ep.Attempts)
+	}
+}
+
 // The cap is clamped to [1,3] and defaults to 2.
 func TestSentinelRecoveryCapClamp(t *testing.T) {
 	if got := sentinelRecoveryCap(Settings{}); got != sentinelRecoveryMaxNudgesDefault {
