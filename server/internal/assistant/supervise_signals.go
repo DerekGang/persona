@@ -1659,6 +1659,7 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	}
 	if s.todosLoaded() {
 		s.pruneHandledStalls(ctx, openIDs)
+		s.pruneSentinelRecovery(ctx, openIDs) // #19627 r4: drop episodes of finished/deleted tasks
 	}
 	s.queueTodoBlockerSweep(ctx, now)
 }

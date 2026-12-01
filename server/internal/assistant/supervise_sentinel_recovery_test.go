@@ -326,6 +326,37 @@ func TestSentinelRecoveryDropsEpisodeAfterReopen(t *testing.T) {
 	}
 }
 
+// r4 P2 regression: the sweep-level prune drops episodes for tasks that finished or were deleted (absent from the
+// tick's openIDs set) while keeping episodes for still-open tasks. Without it the shared settings document grows one
+// object per sentinel-hit task for the hub's lifetime, since finished tasks never reach the per-task planner's clear.
+func TestSentinelRecoveryPrunesClosedTaskEpisodes(t *testing.T) {
+	s, _, todo := newSentinelService(t)
+	ctx := context.Background()
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{
+		todo.ID:     sentinelEpisode{EpisodeKey: "open", Pending: true},
+		"done-task": sentinelEpisode{EpisodeKey: "done", Attempts: 2, Escalated: true},
+		"deleted":   sentinelEpisode{EpisodeKey: "deleted", Pending: true},
+	})
+
+	s.pruneSentinelRecovery(ctx, map[string]bool{todo.ID: true})
+
+	got := sentinelBudget(t, s)
+	if _, ok := got[todo.ID]; !ok {
+		t.Fatalf("episode for open task %q must be retained, doc = %+v", todo.ID, got)
+	}
+	for _, closed := range []string{"done-task", "deleted"} {
+		if _, ok := got[closed]; ok {
+			t.Fatalf("episode for closed task %q must be pruned, doc = %+v", closed, got)
+		}
+	}
+
+	// A nil open set means "no sweep membership data": prune must be a no-op rather than wipe the document.
+	s.pruneSentinelRecovery(ctx, nil)
+	if got := sentinelBudget(t, s); len(got) != 1 {
+		t.Fatalf("nil openIDs must not delete episodes, doc = %+v", got)
+	}
+}
+
 // The cap is clamped to [1,3] and defaults to 2.
 func TestSentinelRecoveryCapClamp(t *testing.T) {
 	if got := sentinelRecoveryCap(Settings{}); got != sentinelRecoveryMaxNudgesDefault {

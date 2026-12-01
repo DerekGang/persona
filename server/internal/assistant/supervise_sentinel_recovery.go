@@ -188,6 +188,26 @@ func (s *Service) clearSentinelRecovery(ctx context.Context, todoID string) {
 	})
 }
 
+// pruneSentinelRecovery removes episodes for tasks that are no longer open (completed, cancelled or deleted). The
+// supervision watch skips finished tasks before the per-task planner runs, so without this sweep-level prune the
+// shared settings document would accumulate one object per task that ever hit the sentinel for the hub's lifetime
+// (#19627 review round 4 P2). It follows the same openIDs convention as pruneHandledStalls.
+func (s *Service) pruneSentinelRecovery(ctx context.Context, openIDs map[string]bool) {
+	if openIDs == nil {
+		return
+	}
+	s.mutateSentinelDoc(ctx, func(doc sentinelRecoveryDoc) bool {
+		changed := false
+		for id := range doc {
+			if !openIDs[id] {
+				delete(doc, id)
+				changed = true
+			}
+		}
+		return changed
+	})
+}
+
 // maybeSentinelRecovery is the test/direct entry: it loads the document itself and delegates to the doc-driven planner.
 // The production watch loads the document once per tick and calls maybeSentinelRecoveryDoc.
 func (s *Service) maybeSentinelRecovery(ctx context.Context, t Todo, agents []proto.Session, lists machineSessions, now time.Time) {
