@@ -149,6 +149,13 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 		// The pane_not_found came from a non-classic host (herdr-core/Orca/...): no classic-server recycle applies.
 		return s, err
 	}
+	// With herdr_autostart off the owner runs herdr themselves and the node must never stop/restart their server
+	// (documented contract: "herdr stays down after `herdr server stop`", node does not restart it; ARK r1 P2 on
+	// #19991). Do not recycle; return the actionable degraded refusal so the owner restarts herdr manually.
+	if n.hstart.off.Load() {
+		n.logf("start %s: herdr pane_not_found but herdr_autostart is off; leaving the owner-managed server untouched", newID)
+		return nil, herdrDegradedRefusal(ctx, err, errors.New("herdr automatic start is disabled; restart herdr on this computer manually"))
+	}
 	n.logf("start %s: herdr pane_not_found on the start path; attempting one resync+recycle recovery (#19711)", newID)
 	if rerr := n.recoverHerdrStartPane(ctx, h); rerr != nil {
 		n.logf("herdr pane recovery failed: %v (start error: %v)", rerr, err)

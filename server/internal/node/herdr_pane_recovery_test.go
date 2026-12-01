@@ -138,6 +138,31 @@ func TestStartHerdrPaneNotFoundCooldownSharesRecycle(t *testing.T) {
 	}
 }
 
+// ARK r1 P2 regression: with herdr_autostart off the owner manages herdr's lifecycle; the recovery must not
+// ServerStop/restart their server or retry, and must return the actionable degraded refusal instead.
+func TestStartHerdrPaneNotFoundAutostartOffDoesNotRecycle(t *testing.T) {
+	n, f, _ := scriptHerdrPaneNotFoundStart(t)
+	n.setHerdrAutostart(false) // sets hstart.off and closes the said channel
+
+	_, err := n.start(context.Background(), n.home, "claude", "", "", "w1", "", "", "", startID, "")
+	if err == nil {
+		t.Fatal("expected the degraded refusal when autostart is off")
+	}
+	code, data := refusalOf(t, err)
+	if code != engineMissing || data["reason"] != "herdr_degraded" {
+		t.Fatalf("code=%q data=%v, want engine_missing/herdr_degraded", code, data)
+	}
+	if got := len(f.trace("server.stop")); got != 0 {
+		t.Errorf("autostart-off recovery must not stop the owner's herdr: server.stop=%d", got)
+	}
+	if got := len(f.trace("tab.create")); got != 1 {
+		t.Errorf("autostart-off must not retry the start: tab.create=%d, want 1", got)
+	}
+	if got := len(f.trace("pane.send_input")); got != 1 {
+		t.Errorf("only the original attempt should type: pane.send_input=%d", got)
+	}
+}
+
 // pane_not_found from a non-classic host is not recycled: the wrapper only owns the classic herdr server. The
 // herdr-core host has its own client type, so here we assert the classifier and the host gate directly with a
 // herdrHost-less node (testNode has no hosts registry entries).
