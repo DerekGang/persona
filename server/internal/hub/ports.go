@@ -197,10 +197,14 @@ func (h *Hub) connectPort(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many connections to this machine's ports"))
 		return
 	}
+	// clientReq is the caller's original request context, before trackRelayed swaps in a child context that
+	// credential revocation can cancel. The 499 client-close decision must use the original context so a revoked
+	// relay is reported as a server-side 502, not a client disconnect (#19729 review r4).
+	clientReq := r
 	r, untrack := h.trackRelayed(r)
 	defer untrack()
 	if err := r.Context().Err(); err != nil {
-		callErr(w, r, err)
+		callErr(w, clientReq, err)
 		return
 	}
 	id := hubStreamIDs.next("p")
@@ -232,7 +236,7 @@ func (h *Hub) connectPort(w http.ResponseWriter, r *http.Request, m *Machine) {
 			writeErr(w, http.StatusGone, err) // the phone starts the screen over
 			return
 		}
-		callErr(w, r, err)
+		callErr(w, clientReq, err)
 		return
 	}
 	h.bridgeStream(w, r, mux, id, dial.Link && res.Link == 1)
