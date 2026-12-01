@@ -298,8 +298,10 @@ func sentinelResumePrompt(attempt, cap int) string {
 }
 
 // sentinelEscalationDetail is the sanitized owner-facing cause. It contains only the fixed sentinel name and the
-// attempt count — never transcript tails, paths or errors.
+// attempt count — never transcript tails, paths or errors. Repository-facing supervision detail is English (the
+// existing Chinese verdict words are legacy prompt data); this string is rendered through the supervision signal line.
 func sentinelEscalationDetail(attempts int) string {
-	return "Agent 的一轮以运行时哨兵「No response requested.」结束（常见于工具调用被中断或节点 OOM），自动续跑 " +
-		strconv.Itoa(attempts) + " 次后仍未产出完成结果，需要你检查任务或节点状态。"
+	return "The agent's turn ended with the runtime sentinel \"No response requested.\" (often after an interrupted tool " +
+		"call or a node OOM cascade); " + strconv.Itoa(attempts) + " automatic resume nudge(s) did not produce completed " +
+		"work, so the task needs an owner check of the task or node state."
 }
