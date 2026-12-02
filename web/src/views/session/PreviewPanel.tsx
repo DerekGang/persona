@@ -4,6 +4,7 @@
 // take a screenshot into the message box, or pick an element and comment on it for the agent. Logic in lib/preview.ts.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
+import { readElementBounds, sameBounds, type PaneBounds } from "../../lib/comment-marks";
 import { addCodeComment, commentKey } from "../../lib/comment-target";
 import { sendDraft } from "../../lib/drafts";
 import {
@@ -74,15 +75,20 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
   const [manualModes, setManualModes] = useState<Record<string, PreviewMode>>({});
   const options = useMemo(() => previewOptions(servers, ports ?? []), [servers, ports]);
   const menu = useMenu();
+  const scopeGen = useRef(0);
+  const loadSeq = useRef(0);
 
   // `current` says whether the caller still wants the reply: one that comes back after the panel moved on changes nothing.
   const load = useCallback(async (current: () => boolean = () => true) => {
+    const seq = ++loadSeq.current;
+    const active = () => seq === loadSeq.current && current();
     try {
       const res = await api<PreviewServers>(`/machines/${enc(mid)}/preview/servers?cwd=${enc(cwd)}`);
-      if (current()) setServers(res);
+      if (!active()) return null;
+      setServers(res);
       return res;
     } catch (e) {
-      if (!current()) return null;
+      if (!active()) return null;
       if (e instanceof ApiError && e.code === "node_outdated") setPhase({ kind: "old" });
       else setPhase({ kind: "failed", error: errorText(e) });
       return null;
@@ -100,7 +106,11 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
   // first: the servers, then the one asked for (a link), the one shown last time, or the first running one
   useEffect(() => {
     let gone = false;
-    void load().then((res) => {
+    setServers(null);
+    setPhase({ kind: "loading" });
+    setConfirm(null);
+    setStarting(false);
+    void load(() => !gone).then((res) => {
       if (gone || !res) return;
       const opts = previewOptions(res, ports ?? []);
       const want = port ? { port, path: path ?? "/" } : remembered(mid, sid);
@@ -111,6 +121,8 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
     });
     return () => {
       gone = true;
+      scopeGen.current++;
+      loadSeq.current++;
     };
     // the session's ports change as it runs: only the first look picks
   }, [load, mid, sid, port, path, show]);
@@ -144,18 +156,21 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
 
   const start = async (o: PreviewOption) => {
     if (!startable || !session) return;
+    const gen = scopeGen.current;
     setStarting(true);
     try {
       const res = await api<{ pane: string; terminal: string; port: number }>(`/machines/${enc(mid)}/preview/start`, {
         method: "POST",
         json: { cwd, name: o.name, workspace: session.workspace_id, kind: session.space_kind || session.host || "" },
       });
+      if (scopeGen.current !== gen) return;
       setConfirm(null);
       setPhase({ kind: "starting", option: o, terminal: res.terminal, since: Date.now() });
     } catch (e) {
+      if (scopeGen.current !== gen) return;
       toast(t("preview.start_failed", { name: o.name, error: errorText(e) }), "error");
     } finally {
-      setStarting(false);
+      if (scopeGen.current === gen) setStarting(false);
     }
   };
 
@@ -190,6 +205,7 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
       return next;
     });
   }, []);
+  const fallbackForLivePort = useCallback(() => rememberFallback(livePortKey), [livePortKey, rememberFallback]);
   const selectMode = useCallback((portKey: string, nextMode: PreviewMode) => {
     if (nextMode === "direct") {
       setFallbackPorts((prev) => {
@@ -228,7 +244,7 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
       {menu.anchor && <Menu items={items} anchor={menu.anchor} onClose={menu.close} align="right" width={260} header={t("preview.servers_header")} />}
       {live ? (
         <PreviewView
-          key={`${live.port}`}
+          key={`${mid}:${sid}:${live.port}`}
           mid={mid}
           sid={sid}
           cwd={cwd}
@@ -244,7 +260,7 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
             const pick = options.find((o) => o.port === nextPort);
             show({ port: nextPort, path: nextPath, name: pick?.name ?? `:${nextPort}` });
           }}
-          onFallback={() => rememberFallback(livePortKey)}
+          onFallback={fallbackForLivePort}
           onSelectMode={(nextMode) => selectMode(livePortKey, nextMode)}
           onGone={() => {
             void load();
@@ -259,7 +275,22 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
       ) : phase.kind === "old" ? (
         <Empty icon="info" title={t("preview.old_title")} detail={<Words>{t("preview.old_detail", { machine: machineName })}</Words>} />
       ) : phase.kind === "failed" ? (
-        <Empty icon="info" title={t("preview.load_failed")} detail={phase.error} action={<Button icon="retry" onClick={() => void load().then((r) => r && setPhase({ kind: "choose" }))}>{t("preview.retry")}</Button>} />
+        <Empty
+          icon="info"
+          title={t("preview.load_failed")}
+          detail={phase.error}
+          action={
+            <Button
+              icon="retry"
+              onClick={() => {
+                const gen = scopeGen.current;
+                void load(() => scopeGen.current === gen).then((r) => r && scopeGen.current === gen && setPhase({ kind: "choose" }));
+              }}
+            >
+              {t("preview.retry")}
+            </Button>
+          }
+        />
       ) : phase.kind === "starting" ? (
         <Empty
           icon="play"
@@ -481,7 +512,8 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
   onSelectMode: (mode: PreviewMode) => void;
   onGone: () => void;
 }) {
-  const direct = mode === "direct";
+  const [temporaryAction, setTemporaryAction] = useState<PendingAction["kind"] | null>(null);
+  const direct = mode === "direct" && temporaryAction === null;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -507,7 +539,7 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
   const lastDrawnSeq = useRef(0);
   const pageSize = useRef({ w: 1, h: 1 });
   const at = useRef(path);
-  const shots = useRef(new Map<number, boolean>());
+  const shots = useRef(new Set<number>());
   const shotSeq = useRef(0);
   const [reconnect, setReconnect] = useState(0);
   const [grant, setGrant] = useState<PreviewGrant | null>(null);
@@ -519,6 +551,36 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
   const authRetriesRef = useRef(0);
   const pendingActionRef = useRef<PendingAction | null>(null);
   const key = commentKey(mid, sid);
+  const [previewBounds, setPreviewBounds] = useState<PaneBounds | null>(null);
+
+  useEffect(() => {
+    if (!picked || !key) return;
+    const sync = () => {
+      const next = readElementBounds(box.current);
+      setPreviewBounds((prev) => (sameBounds(prev, next) ? prev : next));
+    };
+    sync();
+    const el = box.current;
+    const ro = el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    if (ro && el) ro.observe(el);
+    window.addEventListener("resize", sync);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [picked, key]);
+
+  // A pick or screenshot borrows the stream without changing the server's preferred view.
+  const returnToDirect = () => {
+    if (!temporaryAction) return;
+    pendingActionRef.current = null;
+    shots.current.clear();
+    authRetriesRef.current = 0;
+    setPicking(false);
+    setPicked(null);
+    setBar(null);
+    setTemporaryAction(null);
+  };
 
   const triggerFallback = useCallback(() => {
     setBar({ kind: "mode_notice", code: "direct_fallback" });
@@ -675,15 +737,21 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
       sock.current = s;
       lastDrawnSeq.current = 0;
       let refused = false;
-      s.onopen = () => setConn((c) => (c.kind === "error" ? c : { kind: "open" }));
+      s.onopen = () => {
+        if (!gone && sock.current === s) setConn((c) => (c.kind === "error" ? c : { kind: "open" }));
+      };
       s.onmessage = (ev) => {
+        if (gone || sock.current !== s) return;
         if (typeof ev.data !== "string") {
           const b = parseBinary(ev.data as ArrayBuffer);
           if (b?.kind === "frame") {
             void draw(b.seq, b.data, b.w, b.h).finally(() => {
               if (s.readyState === WebSocket.OPEN) s.send(JSON.stringify({ t: "ack", seq: b.seq }));
             });
-          } else if (b?.kind === "shot" && shots.current.delete(b.id)) addShot(b.data);
+          } else if (b?.kind === "shot" && shots.current.delete(b.id)) {
+            addShot(b.data);
+            returnToDirect();
+          }
           return;
         }
         let m: PreviewMessage;
@@ -708,9 +776,10 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
         onMessage(m);
       };
       s.onclose = () => {
-        if (sock.current === s) sock.current = null;
+        if (gone || sock.current !== s) return;
+        sock.current = null;
         dismissSelect(false, false);
-        if (gone || refused) return;
+        if (refused) return;
         tries++;
         setConn({ kind: "lost", tries });
         timer = setTimeout(open, Math.min(15_000, 1000 * 2 ** Math.min(tries - 1, 4)));
@@ -720,6 +789,7 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
     return () => {
       gone = true;
       clearTimeout(timer);
+      shots.current.clear();
       dismissSelect(false, false);
       sock.current?.close();
       sock.current = null;
@@ -754,7 +824,7 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
       return;
     }
     try {
-      if (seq < lastDrawnSeq.current) return;
+      if (canvas.current !== c || seq < lastDrawnSeq.current) return;
       lastDrawnSeq.current = seq;
       if (c.width !== bmp.width || c.height !== bmp.height) {
         c.width = bmp.width;
@@ -840,10 +910,12 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
       case "pick_failed":
         setPicking(false);
         toast(t("preview.pick_failed"), "error");
+        returnToDirect();
         break;
       case "shot_failed":
-        shots.current.delete(m.id);
+        if (!shots.current.delete(m.id)) break;
         toast(t("preview.shot_failed", { error: m.error }), "error");
+        returnToDirect();
         break;
       case "copied":
         void navigator.clipboard?.writeText(m.text).catch(() => undefined);
@@ -1033,26 +1105,31 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
   const togglePick = (on: boolean) => {
     if (direct) {
       pendingActionRef.current = { kind: "pick" };
-      setBar({ kind: "mode_notice", code: "switched_for_pick" });
-      onSelectMode("stream");
+      setBar(null);
+      setTemporaryAction("pick");
       return;
     }
     dismissSelect(true, false);
     setPicking(on);
     send({ t: "pick", on });
+    if (!on) returnToDirect();
     // for Esc; a touch screen cancels with the bar's button instead of a keyboard
     if (on && hasFinePointer()) focusKeys();
   };
   const shoot = (full: boolean) => {
     if (direct) {
       pendingActionRef.current = { kind: "shot", full };
-      setBar({ kind: "mode_notice", code: "switched_for_shot" });
-      onSelectMode("stream");
+      setBar(null);
+      setTemporaryAction("shot");
       return;
     }
     const id = ++shotSeq.current;
-    shots.current.set(id, true);
+    shots.current.add(id);
     send({ t: "shot", id, full });
+  };
+  const closeComment = () => {
+    setPicked(null);
+    returnToDirect();
   };
   const reloadDirect = () => {
     authRetriesRef.current = 0;
@@ -1177,8 +1254,8 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
         </form>
         {(direct ? !iframeLoaded : page.loading && conn.kind === "open") && <Spinner />}
         <IconButton icon={phone ? "phone" : "monitor"} label={phone ? t("preview.size_phone") : t("preview.size_desktop")} active={phone} onClick={() => { dismissSelect(true, false); setPhone((p) => !p); }} />
-        <IconButton icon="target" label={t("preview.pick")} active={!direct && picking} onClick={() => togglePick(!picking)} disabled={!direct && conn.kind !== "open"} />
-        <IconButton icon="image" label={t("preview.screenshot")} onClick={shotMenu.open} disabled={!direct && conn.kind !== "open"} />
+        <IconButton icon="target" label={t("preview.pick")} active={!direct && picking} onClick={() => togglePick(!picking)} disabled={!direct && (conn.kind !== "open" || (temporaryAction !== null && !picking))} />
+        <IconButton icon="image" label={t("preview.screenshot")} onClick={shotMenu.open} disabled={temporaryAction !== null || (!direct && conn.kind !== "open")} />
         {shotMenu.anchor && (
           <Menu
             items={[
@@ -1213,7 +1290,13 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
                         label: t("preview.mode_direct"),
                         icon: "web",
                         onSelect: () => {
+                          if (temporaryAction) {
+                            returnToDirect();
+                            return;
+                          }
                           pendingActionRef.current = null;
+                          setPicking(false);
+                          setPicked(null);
                           authRetriesRef.current = 0;
                           setBar((b) => (b?.kind === "mode_notice" ? null : b));
                           onSelectMode("direct");
@@ -1228,6 +1311,13 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
           </>
         )}
       </div>
+      {temporaryAction && (
+        <PreviewBar
+          bar={{ kind: "mode_notice", code: temporaryAction === "pick" ? "switched_for_pick" : "switched_for_shot" }}
+          onClose={returnToDirect}
+          send={send}
+        />
+      )}
       {!direct && picking && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line bg-accent/[0.08] px-3 py-1.5 text-[12px] text-ink-2" data-preview-picking>
           <Icon name="target" size={13} className="shrink-0 text-accent-ink" />
@@ -1381,17 +1471,18 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
       {picked && key && (
         <LineBox
           where={`${picked.selector} · ${addressOf(picked.url, port)}`}
-          onCancel={() => setPicked(null)}
+          bounds={previewBounds}
+          onCancel={closeComment}
           onAdd={(body) => {
             addCodeComment(key, elementQuote(picked, { mid, sid, cwd, port }), body);
-            setPicked(null);
+            closeComment();
           }}
         />
       )}
       {picked && !key && (
         <div className="flex shrink-0 items-center gap-2 border-t border-line px-3 py-2 text-[12px] text-ink-3">
           <span className="min-w-0 flex-1 truncate">{t("preview.no_box")}</span>
-          <Button tone="quiet" onClick={() => setPicked(null)}>
+          <Button tone="quiet" onClick={closeComment}>
             {t("preview.cancel")}
           </Button>
         </div>
@@ -1500,7 +1591,9 @@ function PreviewBar({ bar, onClose, send }: { bar: Bar; onClose: () => void; sen
         <span className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]" title={text}>
           {text}
         </span>
-        <IconButton icon="x" label={t("preview.dismiss")} size={24} iconSize={13} onClick={onClose} />
+        {fallback
+          ? <IconButton icon="x" label={t("preview.dismiss")} size={24} iconSize={13} onClick={onClose} />
+          : <Button tone="secondary" className="touch-hit" onClick={onClose}>{t("preview.return_direct")}</Button>}
       </div>
     );
   }

@@ -242,9 +242,14 @@ struct AssistantTopBar: View {
             .accessibilityIdentifier("persona-avatar")
             .connectionDetails($showLink)
             Spacer(minLength: Theme.Space.s)
-            ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
-                .disabled(key == nil)
-                .opacity(key == nil ? 0.4 : 1)
+            HStack(spacing: Theme.Space.xs) {
+                if let key {
+                    ConversationTopicsTopBarButton(key: key) { showInfo = true }
+                }
+                ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
+                    .disabled(key == nil)
+                    .opacity(key == nil ? 0.4 : 1)
+            }
         }
         .shellTopBarScaled()
         .padding(.horizontal, Theme.Space.l)
@@ -272,6 +277,9 @@ struct AssistantTopBar: View {
         let link = model.connection.shown
         return ShellSideRail(edge: edge) {
             ShellPersonaButton(id: "assistant-sidebar-button", action: openSidebar)
+            if let key {
+                ConversationTopicsTopBarButton(key: key) { showInfo = true }
+            }
             ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
                 .disabled(key == nil)
                 .opacity(key == nil ? 0.4 : 1)
@@ -292,9 +300,14 @@ struct AssistantTopBar: View {
             Spacer(minLength: Theme.Space.s)
             ShellSwitch(tab: $model.selectedTab) { menuItems(link) }
             Spacer(minLength: Theme.Space.s)
-            ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
-                .disabled(key == nil)
-                .opacity(key == nil ? 0.4 : 1)
+            HStack(spacing: Theme.Space.xs) {
+                if let key {
+                    ConversationTopicsTopBarButton(key: key) { showInfo = true }
+                }
+                ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
+                    .disabled(key == nil)
+                    .opacity(key == nil ? 0.4 : 1)
+            }
         }
         .shellTopBarScaled()
         .padding(.horizontal, Theme.Space.l)
@@ -332,14 +345,24 @@ struct AssistantTopBar: View {
             Spacer(minLength: 8)
             if newChatInSidebar {
                 // Its room kept, empty, so the face stays in the middle.
-                Color.clear.scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget).accessibilityHidden(true)
+                ZStack {
+                    Color.clear.scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget).accessibilityHidden(true)
+                    if let key {
+                        ConversationTopicsTopBarButton(key: key) { showInfo = true }
+                    }
+                }
             } else {
                 GlassGroup {
-                    Self.circle(Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new") {
-                        Haptics.tap()
-                        newConversation()
+                    HStack(spacing: Theme.Space.xs) {
+                        if let key {
+                            ConversationTopicsTopBarButton(key: key) { showInfo = true }
+                        }
+                        Self.circle(Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new") {
+                            Haptics.tap()
+                            newConversation()
+                        }
+                        .disabled(key == nil)
                     }
-                    .disabled(key == nil)
                 }
             }
         }
@@ -374,7 +397,7 @@ struct AssistantTopBar: View {
     /// face comes back. Only where the column stands beside the page (the iPad, the open iPhone Duo).
     private var faceInColumn: Bool {
         #if os(iOS)
-        sidebarIsColumn && sidebarShown && model.showsAssistantSwitcher
+        sidebarIsColumn && sidebarShown && model.showsAssistantHeader
         #else
         false
         #endif

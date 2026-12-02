@@ -78,13 +78,24 @@ type ExtensionSecretView struct {
 	Reference *SecretReferenceView `json:"reference,omitempty"`
 }
 
+func (ps *extensions) detailSnapshot(ctx context.Context, id string) (ExtensionDetail, bool) {
+	p := ps.reg.Snapshot(id)
+	if p == nil {
+		return ExtensionDetail{}, false
+	}
+	return ps.detail(ctx, p), true
+}
+
 // switched is the detail a switch answers, with what did not follow it (switchExtension).
-func (ps *extensions) switched(ctx context.Context, id string, warnings []string) ExtensionDetail {
-	d := ps.detail(ctx, ps.reg.Snapshot(id))
+func (ps *extensions) switched(ctx context.Context, id string, warnings []string) (ExtensionDetail, bool) {
+	d, ok := ps.detailSnapshot(ctx, id)
+	if !ok {
+		return ExtensionDetail{}, false
+	}
 	if len(warnings) > 0 {
 		d.Warnings = append(slices.Clone(d.Warnings), warnings...)
 	}
-	return d
+	return d, true
 }
 
 func entryNetworkForm(form *extension.Schema, m *extension.Manifest) *extension.Schema {
@@ -130,6 +141,9 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 			d.PackOff = cur.Record.PackOff
 		}
 		d.PackOn = ps.packMembersOn(p)
+	}
+	if implied := ps.impliedEvents(p); len(implied) > 0 { // revocable: DELETE …/-/implied-events (event_scope_grants.go)
+		d.Permissions = append(d.Permissions, extension.ImpliedEventsLine(l, implied))
 	}
 	if d.Permissions == nil {
 		d.Permissions = []extension.PermissionLine{}
@@ -306,7 +320,7 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			}
 			var p *extension.Extension
 			if ps() != nil {
-				p = ps().reg.Get(r.PathValue("id"))
+				p = ps().reg.Snapshot(r.PathValue("id"))
 			}
 			if p == nil {
 				writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
@@ -317,6 +331,7 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		}
 	}
 	h.authRoutes(api, full)
+	h.eventGrantRoutes(api, full)
 	h.assistantDataRoutes(api, full)
 	// Installing, upgrading and removing run or delete code on this machine: the master token over loopback only.
 	owner := func(f http.HandlerFunc) http.HandlerFunc {
@@ -366,14 +381,41 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		if !ok {
 			return
 		}
-		writeExtensionJSON(w, r, detailOut(r, ps().switched(r.Context(), p.Record.ID, warnings)))
+		d, ok := ps().switched(r.Context(), p.Record.ID, warnings)
+		if !ok {
+			writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, d))
+	}))
+	api.HandleFunc("POST /api/v1/extensions/{id}/-/restart", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
+		if err := ps().restart(r.Context(), p, actor(r)); err != nil {
+			writeExtensionResponseError(w, r, http.StatusConflict, "disabled", err)
+			return
+		}
+		d, ok := ps().detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, d))
 	}))
 	api.HandleFunc("PUT /api/v1/extensions/{id}/-/config", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
 		var in struct {
 			Config           json.RawMessage `json:"config"`
-			ExpectedRevision *string         `json:"expected_revision"`
+			ExpectedRevision json.RawMessage `json:"expected_revision"`
 		}
 		if !readExtensionJSON(w, r, &in) {
+			return
+		}
+		reg := ps().reg
+		var revision string
+		if in.ExpectedRevision == nil {
+			// Older clients omit the draft revision during the rollout. Use the current revision to guard
+			// against changes while this request is checked and saved.
+			_, revision = reg.ConfigSnapshot(p)
+		} else if err := json.Unmarshal(in.ExpectedRevision, &revision); err != nil {
+			writeExtensionResponseError(w, r, http.StatusBadRequest, "bad_request", err)
 			return
 		}
 		if p.Record.ID == imessageExtensionID { // one Mac only, the other named (imessage_extension.go)
@@ -395,26 +437,13 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		in.Config = kept
 		var meetings *bool
 		if isVolc(h.modules(), p) { // its meetings switch sets the assistant's choice and is not saved with it (volc_extension.go)
-			if in.ExpectedRevision != nil {
-				// Defer the separate choice until the versioned config is accepted.
-				in.Config, _, meetings = h.volcConfigDraft(p, in.Config)
-			} else {
-				rest, changed, err := h.volcConfigWrite(r.Context(), p, in.Config)
-				if err != nil {
-					writeExtensionResponseError(w, r, http.StatusServiceUnavailable, "assistant_offline", err)
-					return
-				}
-				if !changed {
-					writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), ps().reg.Get(p.Record.ID))))
-					return
-				}
-				in.Config = rest
-			}
+			// Defer the separate choice until the config save is accepted.
+			in.Config, meetings = volcConfigDraft(in.Config)
 		}
 		// Only an opted-in full editor may change entry lists. An immediate save can explicitly preserve them while
 		// still receiving the opted-in detail; older full-config drafts always preserve the hub's current arrays.
 		preserveLists := r.URL.Query().Get("entry_lists") != "1" || r.URL.Query().Get("preserve_entries") == "1"
-		cleared, err := ps().reg.SaveConfig(r.Context(), p.Record.ID, in.Config, actor(r), preserveLists, in.ExpectedRevision)
+		cleared, err := reg.SaveConfig(r.Context(), p.Record.ID, in.Config, actor(r), preserveLists, revision)
 		if err != nil {
 			var fe *extension.FieldError
 			if errors.As(err, &fe) {
@@ -500,7 +529,12 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, code, err)
 			return
 		}
-		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), ps().reg.Get(p.Record.ID))))
+		d, ok := ps().detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, d))
 	}))
 	// An Always rule of a hand-off of the provider's values (secret_handoff_rules.go): removed, the next hand-off asks.
 	api.HandleFunc("DELETE /api/v1/extensions/{id}/-/handoff-rules/{rule}", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
@@ -514,14 +548,24 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			return
 		}
 		h.logf("plugin %s: hand-off rule %s removed by %s", p.Record.ID, r.PathValue("rule"), actor(r)) // a rule's id: hex
-		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), ps().reg.Get(p.Record.ID))))
+		d, ok := ps().detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, d))
 	}))
 	api.HandleFunc("DELETE /api/v1/extensions/{id}/-/secrets/{name}", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
 		if err := ps().reg.DeleteSecret(r.Context(), p.Record.ID, r.PathValue("name"), actor(r)); err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "invalid_secret", err)
 			return
 		}
-		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), ps().reg.Get(p.Record.ID))))
+		d, ok := ps().detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, d))
 	}))
 
 	api.HandleFunc("POST /api/v1/extensions/-/preview", owner(func(w http.ResponseWriter, r *http.Request) {
@@ -584,24 +628,23 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 	})
 	fromMarket := func(r *http.Request) func() bool {
 		return func() bool {
-			p := ps().reg.Get(r.PathValue("id"))
+			p := ps().reg.Snapshot(r.PathValue("id"))
 			return p != nil && extension.FromMarket(p.Record.Origin) != ""
 		}
 	}
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/rollback", func(w http.ResponseWriter, r *http.Request) {
+		if ps := ps(); ps != nil {
+			ps.packageMu.Lock()
+			defer ps.packageMu.Unlock()
+		}
 		if !marketOr(w, r, fromMarket(r)) {
 			return
 		}
-		var left string // the version rolled back from
-		if cur := ps().reg.Get(r.PathValue("id")); cur != nil {
-			left = cur.Record.Version
-		}
-		p, err := ps().reg.Rollback(r.Context(), r.PathValue("id"), actorOr(r, "personad extension"))
+		p, err := h.rollbackExtension(r.Context(), r.PathValue("id"), actorOr(r, "personad extension"))
 		if err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "rollback_failed", err)
 			return
 		}
-		h.extensionUpgrades().rolledBackByUser(r.Context(), p.Record.ID, left)
 		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), p)))
 	})
 	// An installed package attached to its program running on its own, and back (extension.Registry.Attach): from this
@@ -613,6 +656,8 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		if !readExtensionJSON(w, r, &in) {
 			return
 		}
+		ps().packageMu.Lock()
+		defer ps().packageMu.Unlock()
 		p, err := ps().reg.Attach(r.Context(), r.PathValue("id"), in.Source, actorOr(r, "personad extension"))
 		if err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "attach_failed", err)
@@ -621,6 +666,8 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), p)))
 	}))
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/detach", owner(func(w http.ResponseWriter, r *http.Request) {
+		ps().packageMu.Lock()
+		defer ps().packageMu.Unlock()
 		p, err := ps().reg.Detach(r.Context(), r.PathValue("id"), actorOr(r, "personad extension"))
 		if err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "detach_failed", err)
@@ -672,7 +719,7 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 // listCtx is list with the request's context (for what needs the database).
 func (ps *extensions) listCtx(ctx context.Context) []ExtensionView {
 	out := []ExtensionView{}
-	for _, p := range ps.reg.List() {
+	for _, p := range ps.reg.Snapshots() {
 		out = append(out, ps.view(ctx, p))
 	}
 	return out

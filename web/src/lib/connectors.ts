@@ -14,6 +14,12 @@ import { itemHeaders } from "./manager-choice";
 
 // ── wire types ───────────────────────────────────────────
 
+/** Where a connector is configured, as reported by GET /api/v1/connectors (`connector.Info.ConfigSource`). */
+export type ConnectorConfigSource = "hub_config" | "extension";
+
+/** Whether a connector uses account sign-in or runs accountless (`connector.Info.AuthMode`). */
+export type ConnectorAuthMode = "account" | "none";
+
 /** One of GET /api/v1/connectors (connector.Info). */
 export interface HubConnector {
   id: string;
@@ -21,7 +27,7 @@ export interface HubConnector {
    *  the default's. */
   manager?: string;
   name: string;
-  status: string; // ok | not_configured | not_signed_in | no_permission | rate_limited | error | disabled
+  status: string; // ok | starting | not_configured | not_signed_in | no_permission | rate_limited | error | disabled
   account?: string;
   via?: string;
   error?: string;
@@ -44,6 +50,10 @@ export interface HubConnector {
   inbox?: boolean;
   /** Its own settings (GitHub's: GitHubInboxOptions). */
   options?: unknown;
+  /** Where this connector is configured (`"hub_config"` for manager.json, `"extension"` for UI-managed extensions); absent on older hubs. */
+  config_source?: ConnectorConfigSource | (string & {});
+  /** Authentication model (`"account"` for account/sign-in connectors, `"none"` for accountless connectors); absent on older hubs. */
+  auth_mode?: ConnectorAuthMode | (string & {});
 }
 
 export interface PromptField {
@@ -124,6 +134,8 @@ export function connectorState(c: HubConnector): string {
   switch (c.status) {
     case "ok":
       return t("lib-connectors.state_ok");
+    case "starting":
+      return t("lib-connectors.state_starting");
     case "not_configured":
       return t("lib-connectors.state_not_configured");
     case "not_signed_in":
@@ -195,9 +207,44 @@ export function isSignedIn(c: HubConnector): boolean {
   return c.status === "ok" || c.status === "rate_limited";
 }
 
-/** Switched on and still starting: the page asks again every second for a while. */
+/** Signed-out wording a connector/extension may put in `error`/`guide` even when its coarse status is `ok`
+ *  (a secondary host integration keeps the status green while the chat account is signed out, #20212). */
+const SIGNED_OUT_TEXT = /not\s*signed\s*in|signed\s*out|sign[-\s]?in\s*(?:is\s*)?(?:required|expired|invalid)|未登录|还没登录|登录失效|登录已过期|请先登录|重新登录/i;
+
+/** The narrow #20212 contradiction: a `login`-capable connector whose coarse status is `ok`, has no account, and
+ *  whose error/guide carries signed-out wording (e.g. lark-bridge reporting `state:"ok"` because a host lark-cli
+ *  integration is present while the chat login expired). The plain `status === "ok"` gate hid SignInSteps. */
+export function hasSignedOutContradiction(c: HubConnector): boolean {
+  if (c.status !== "ok" || !signsInHere(c)) return false;
+  if (c.account && c.account.trim()) return false;
+  const signals = [c.error ?? "", ...(c.guide ?? [])];
+  return signals.some((s) => SIGNED_OUT_TEXT.test(String(s ?? "")));
+}
+
+/** Whether the Settings sign-in section should be visible: the ordinary `!isSignedIn` status gate (which also
+ *  covers `starting`/undescribed connectors showing their poll message) plus the contradictory `ok` payload. */
+export function needsSignIn(c: HubConnector): boolean {
+  return !isSignedIn(c) || hasSignedOutContradiction(c);
+}
+
+/** True when `c.error` is a calm progress/wait notice rather than a failure alert. */
+export function isCalmConnectorNotice(c?: HubConnector | null): boolean {
+  return c?.status === "starting" || c?.status === "rate_limited";
+}
+
+export type ConnectorStartPollMode = "undescribed" | "starting" | null;
+
+/** Why and how a switched-on connector should poll while starting up; null once ready or switched off. */
+export function connectorStartPollMode(c?: HubConnector | null): ConnectorStartPollMode {
+  if (!c || !isEnabled(c)) return null;
+  if (undescribed(c)) return "undescribed";
+  if (c.status === "starting") return "starting";
+  return null;
+}
+
+/** Switched on and still starting: either undescribed (1s poll) or explicitly reporting starting (3s poll). */
 export function isStarting(c?: HubConnector | null): boolean {
-  return !!c && isEnabled(c) && undescribed(c);
+  return connectorStartPollMode(c) !== null;
 }
 
 /** The connectors that get rows of their own after "Mail" and Lark (those two keep their own groups; Lark's only shows on a
@@ -425,8 +472,8 @@ export interface IMessageStatus {
   ai?: boolean;
 }
 
-export function imessageStatus(client?: ScopedAssistantClient): Promise<IMessageStatus> {
-  return (client?.request ?? api)<IMessageStatus>("/imessage");
+export function imessageStatus(client?: ScopedAssistantClient, fresh = false): Promise<IMessageStatus> {
+  return client ? client.read<IMessageStatus>("/imessage", { fresh }) : api<IMessageStatus>("/imessage", { dedupe: !fresh });
 }
 
 /** "Hand to Persona" on or off: off stops at once, what the hub kept stays until deleteIMessageData. */
