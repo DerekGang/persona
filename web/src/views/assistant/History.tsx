@@ -360,7 +360,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
               {t("assistant-history.external_empty_body")}
             </Empty>
           )}
-          {!loading && !searching && archivedView && !activeTag && archived.length === 0 && (
+          {!loading && !error && !searching && archivedView && !activeTag && archived.length === 0 && (
             <Empty icon="archive" title={t("assistant-history.archived_empty_title")} />
           )}
           {!loading && !searching && activeTag && visible.length === 0 && (

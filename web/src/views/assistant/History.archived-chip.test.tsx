@@ -11,6 +11,7 @@ import { href, parse } from "../../lib/router";
 
 const hub = vi.hoisted(() => ({
   fetched: [] as { session_id: string; archived?: boolean }[],
+  failRead: false,
   state: { assistant: null as unknown, sessions: {} as Record<string, unknown[]> },
   listeners: new Set<() => void>(),
   posted: [] as string[],
@@ -21,7 +22,10 @@ vi.mock("../../lib/api", async (original) => {
     ...real,
     api: vi.fn(async (path: string, init?: { method?: string }) => {
       if (init?.method === "POST") hub.posted.push(path);
-      if (path === "/assistant?archived=1") return { conversations: hub.fetched };
+      if (path === "/assistant?archived=1") {
+        if (hub.failRead) throw new real.ApiError(0, "offline", {});
+        return { conversations: hub.fetched };
+      }
       if (init?.method === "POST") return { ok: true };
       throw new real.ApiError(404, "not found", {});
     }),
@@ -91,6 +95,7 @@ const chooseRowAction = async (sid: string, label: string) => {
 
 beforeEach(() => {
   hub.posted = [];
+  hub.failRead = false;
   hub.fetched = [conv("main"), conv("back", { archived: true } as Partial<Session>), conv("keep")];
   hub.state = {
     assistant: { machine_id: "server", main: "main", conversations: [conv("main"), conv("keep")] },
@@ -162,6 +167,17 @@ describe("All chats top Archived chip (#21060)", () => {
     await typeQuery("keep");
     expect(rowLink("back")).toBeFalsy();
     expect(host.textContent).toContain("未找到与「keep」匹配的对话");
+  });
+
+  it("does not show the Archived empty state after a failed first read (#21124 ARK P3)", async () => {
+    hub.failRead = true;
+    hub.fetched = [];
+    hub.state = { assistant: null, sessions: {} };
+    await mount("archived");
+    // The read failed before anything was loaded: the page must show the load-failure state, not the
+    // "No archived chats" empty state (which would falsely tell the owner there is nothing archived).
+    expect(host.textContent).toContain("无法加载对话列表");
+    expect(host.textContent).not.toContain("暂无已归档对话");
   });
 
   it("removes an unarchived row from the view and decrements the chip count optimistically", async () => {
