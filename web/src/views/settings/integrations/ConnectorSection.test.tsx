@@ -189,6 +189,31 @@ describe("ConnectorConnectionBlock", () => {
     expect(host.textContent).toContain(t("settings-hubconnector.sign_in"));
   });
 
+  it("keeps the fix guide visible for a rate_limited connector with a guide (parity with legacy view, #20246 r2 P3)", () => {
+    const rateLimited: HubConnector = {
+      id: "rl-ext",
+      name: "Rate Limited Ext",
+      status: "rate_limited",
+      enabled: true,
+      capabilities: ["status", "login"],
+      error: "upstream throttled",
+      guide: ["Wait a minute and recheck"],
+    };
+    act(() => {
+      root.render(
+        <ConnectorConnectionBlock
+          manager="assistant"
+          connector={rateLimited}
+          reload={vi.fn(async () => {})}
+        />,
+      );
+    });
+    // rate_limited is treated as signed-in by isSignedIn, so no SignInSteps; but the recovery guide must remain.
+    expect(host.textContent).toContain(t("settings-hubconnector.fix_title"));
+    expect(host.textContent).toContain("Wait a minute and recheck");
+    expect(host.textContent).not.toContain(t("settings-hubconnector.sign_in_footer"));
+  });
+
   it("renders starting connectors calmly with no alert, guide, or premature sign-in form", () => {
     const startingConnector: HubConnector = {
       id: "extchat",
