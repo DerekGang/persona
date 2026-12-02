@@ -160,6 +160,35 @@ describe("ConnectorConnectionBlock", () => {
     expect(host.textContent).not.toContain(t("settings-hubconnector.hub_side_note"));
   });
 
+  it("surfaces sign-in steps and the fix guide for an ok payload with a signed-out error (#20212, Integrations v2)", () => {
+    // The lark-bridge contradiction: coarse status ok (secondary host CLI), login capability, empty account,
+    // signed-out wording in error/guide. The v2 gate must reuse needsSignIn instead of !isSignedIn.
+    const contradictory: HubConnector = {
+      id: "lark-bridge",
+      name: "Lark Bridge",
+      status: "ok",
+      enabled: true,
+      capabilities: ["status", "login"],
+      account: "",
+      error: "还没登录飞书",
+      guide: ["在主机上运行 lark-cli login"],
+    };
+    act(() => {
+      root.render(
+        <ConnectorConnectionBlock
+          manager="assistant"
+          connector={contradictory}
+          reload={vi.fn(async () => {})}
+        />,
+      );
+    });
+    // The fix-guide group (previously gated on status !== "ok") is now visible with its step.
+    expect(host.textContent).toContain(t("settings-hubconnector.fix_title"));
+    expect(host.textContent).toContain("在主机上运行 lark-cli login");
+    // The sign-in entry point is rendered (SignInSteps start button label).
+    expect(host.textContent).toContain(t("settings-hubconnector.sign_in"));
+  });
+
   it("renders starting connectors calmly with no alert, guide, or premature sign-in form", () => {
     const startingConnector: HubConnector = {
       id: "extchat",
