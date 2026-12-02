@@ -526,6 +526,37 @@ describe("ConversationTopicsBar", () => {
     );
   });
 
+  it("lets the topmost resolve dialog own Escape while it is open, keeping the drawer open (#21132 ARK)", async () => {
+    const bare = makeBoard({
+      topics: [
+        { id: "t-bare", title: "Decide the venue", status: "needs_action", source_state: "unknown", user_override: false, updated_at: AT },
+      ],
+      counts: { needs_action: 1, handed_off: 0, resolved: 0, total: 1 },
+    });
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(bare));
+    await renderBar();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-bare"]')?.click();
+    });
+    await flush();
+    const dialog = document.querySelector('[data-testid="topics-resolve-dialog"]');
+    expect(dialog).not.toBeNull();
+
+    // The section's React keydown handler sits on the event path of the portaled dialog's React tree; with the
+    // dialog open it must bail out so the window-level overlay Escape stack closes the topmost dialog instead of
+    // collapsing the drawer and stealing the event.
+    const section = host.querySelector<HTMLElement>('[data-conversation-topics-bar="ready"]')!;
+    await act(async () => {
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(document.querySelector('[data-testid="topics-resolve-dialog"]')).toBeNull();
+    expect(host.querySelector('[data-testid="topics-drawer"]')).not.toBeNull();
+  });
+
   it("shows pending delivery badge for queued handoffs in needs_action, recovers from 409 conflicts, handles rolling-upgrade drops, and closes drawer on Escape", async () => {
     const queuedBoard = makeBoard({
       topics: [
@@ -577,11 +608,19 @@ describe("ConversationTopicsBar", () => {
     expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(2);
     expect(mocks.toast).toHaveBeenCalledWith("This review updated elsewhere. Loaded the latest version.", "info");
 
-    // Escape closes drawer and returns focus to toggle button
+    // Escape with the resolve dialog still open (the 409 kept it for retry) closes the topmost dialog only;
+    // a second Escape then closes the drawer and returns focus to the toggle button (#21132 ARK).
     const section = host.querySelector<HTMLElement>('[data-conversation-topics-bar="ready"]')!;
     await act(async () => {
-      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
+    await flush();
+    expect(document.querySelector('[data-testid="topics-resolve-dialog"]')).toBeNull();
+    expect(host.querySelector('[data-testid="topics-drawer"]')).not.toBeNull();
+    await act(async () => {
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flush();
     expect(host.querySelector('[data-testid="topics-drawer"]')).toBeNull();
 
     // Rolling-upgrade feature drop transitions to unavailable (never 0 pending)
