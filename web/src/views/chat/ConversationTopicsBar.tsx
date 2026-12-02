@@ -397,6 +397,10 @@ export default function ConversationTopicsBar({
 
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "Escape" || !open) return;
+    // The resolve-note Dialog is portaled above the drawer and owns Escape through the overlay stack's
+    // useEscapeClose. The drawer's section handler must not stop the event (which would starve the window
+    // handler) and collapse the drawer while the dialog is open (#21132 ARK P2).
+    if (resolveTarget) return;
     const target = e.target as HTMLElement | null;
     if (addOpen && target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
       e.stopPropagation();
@@ -406,7 +410,7 @@ export default function ConversationTopicsBar({
     e.stopPropagation();
     setOpen(false);
     toggleRef.current?.focus();
-  }, [open, addOpen]);
+  }, [open, addOpen, resolveTarget]);
 
   const handleJump = useCallback((e: MouseEvent<HTMLAnchorElement>, topic: ConversationTopic) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
