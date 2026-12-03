@@ -243,7 +243,13 @@ func (n *Node) compactionEnded(id, failure string) {
 	n.notifySessions()
 }
 
-// sweepCompactions fails the compactions whose process is gone: it exited, or the node restarted under them.
+// sweepCompactions fails the compactions whose process is gone: it exited, or the node restarted under them. It also
+// ends a running record whose registered process is alive but no longer compacting: an owner send that needed a
+// process restart mid-compaction (#21579) stops the compacting process and registers a replacement that carries none
+// of the compaction flags, so without this the record stays running forever and the manager keeps the conversation's
+// auto-compaction in flight. A live process that still owns the compaction (compacting/manual/releaseCompaction) is
+// left alone; the record's StartedAt generation is the one compactAssistantProc set, so a newer compaction on the
+// same id is never ended by this sweep.
 func (n *Node) sweepCompactions() {
 	var lost []string
 	n.state.mu.Lock()
@@ -257,10 +263,23 @@ func (n *Node) sweepCompactions() {
 		n.mu.Lock()
 		p := n.procs[id]
 		n.mu.Unlock()
-		if p == nil || !p.alive() {
+		switch {
+		case p == nil || !p.alive():
 			n.compactionEnded(id, "压缩时进程退出了，没有压完")
+		case !p.compactionInProgress():
+			n.compactionEnded(id, "压缩进行中进程被重启，压缩没有完成")
 		}
 	}
+}
+
+// compactionInProgress reports whether the process is itself running a compaction: an idle compaction
+// (p.compacting), an explicit /compact (p.manual, whose end is reported on the turn result/boundary), or the
+// main-chat compaction before an idle release (p.releaseCompaction). Callers need not hold p.mu; the flags are
+// read under the lock.
+func (p *assistantProc) compactionInProgress() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.compacting || p.manual || p.releaseCompaction
 }
 
 // claudeCompactionCanceled is the local command source emitted in stream-json by Claude Code 2.1.326 and 2.1.329.
