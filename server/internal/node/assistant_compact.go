@@ -183,6 +183,7 @@ func (n *Node) compactAssistantProc(ctx context.Context, p *assistantProc, start
 	p.mu.Lock()
 	p.compacting, p.compacted, p.manual = true, true, true
 	p.compactLang, p.compactCanceled = i18n.From(ctx), false
+	p.compactionStartedAt = startedAt
 	p.lastActive = startedAt
 	p.mu.Unlock()
 	n.setCompaction(id, &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt})
@@ -196,6 +197,7 @@ func (n *Node) compactAssistantProc(ctx context.Context, p *assistantProc, start
 	if err != nil {
 		p.mu.Lock()
 		p.compacting, p.manual = false, false
+		p.compactionStartedAt = time.Time{}
 		p.mu.Unlock()
 		n.compactionEnded(id, "没能开始压缩："+err.Error())
 		return err
@@ -246,10 +248,15 @@ func (n *Node) compactionEnded(id, failure string) {
 // sweepCompactions fails the compactions whose process is gone: it exited, or the node restarted under them. It also
 // ends a running record whose registered process is alive but no longer compacting: an owner send that needed a
 // process restart mid-compaction (#21579) stops the compacting process and registers a replacement that carries none
-// of the compaction flags, so without this the record stays running forever and the manager keeps the conversation's
-// auto-compaction in flight. A live process that still owns the compaction (compacting/manual/releaseCompaction) is
-// left alone; the record's StartedAt generation is the one compactAssistantProc set, so a newer compaction on the
-// same id is never ended by this sweep.
+// of the compaction flags or generation, so without this the record stays running forever and the manager keeps the
+// conversation's auto-compaction in flight.
+//
+// A flag-cleared live process is not always an orphan: the stream completion readers clear the compaction flags
+// under p.mu and only afterwards call compactionEnded to move the record out of Running, so a sweep tick can land in
+// that completion window (#21590 review P2). The process stamps compactionStartedAt with the record's StartedAt
+// generation when a compaction starts; the sweep therefore only fails a flag-free live process when its generation
+// does not match the running record (a replacement process has the zero generation). A live process that still
+// carries compaction flags owns the compaction outright and is left alone.
 func (n *Node) sweepCompactions() {
 	var lost []string
 	n.state.mu.Lock()
@@ -260,13 +267,22 @@ func (n *Node) sweepCompactions() {
 	}
 	n.state.mu.Unlock()
 	for _, id := range lost {
+		st, ok := n.state.get(id)
+		if !ok || st.Compaction == nil || st.Compaction.State != proto.CompactionRunning {
+			continue // the completion reader finalized it while this sweep was running
+		}
+		recordStart := st.Compaction.StartedAt
 		n.mu.Lock()
 		p := n.procs[id]
 		n.mu.Unlock()
 		switch {
 		case p == nil || !p.alive():
 			n.compactionEnded(id, "压缩时进程退出了，没有压完")
-		case !p.compactionInProgress():
+		case p.compactionInProgress():
+			// The process still runs the compaction.
+		case p.compactionGenerationMatches(recordStart):
+			// Same generation as the record: the completion reader cleared the flags and is about to end the record.
+		default:
 			n.compactionEnded(id, "压缩进行中进程被重启，压缩没有完成")
 		}
 	}
@@ -280,6 +296,18 @@ func (p *assistantProc) compactionInProgress() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.compacting || p.manual || p.releaseCompaction
+}
+
+// compactionGenerationMatches reports whether the process is the same generation that started the compaction record
+// at startedAt. A zero process generation (a replacement process that never ran a compaction) never matches a real
+// record start.
+func (p *assistantProc) compactionGenerationMatches(startedAt time.Time) bool {
+	if startedAt.IsZero() {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.compactionStartedAt.IsZero() && p.compactionStartedAt.Equal(startedAt)
 }
 
 // claudeCompactionCanceled is the local command source emitted in stream-json by Claude Code 2.1.326 and 2.1.329.

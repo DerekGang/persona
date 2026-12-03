@@ -57,4 +57,19 @@ func TestSweepCompactionsEndsOrphanedRecordFromReplacedProcess(t *testing.T) {
 	if st3.Compaction == nil || !st3.Compaction.StartedAt.Equal(newStart) || st3.Compaction.State != proto.CompactionRunning {
 		t.Fatalf("newer compaction disturbed: %+v", st3.Compaction)
 	}
+
+	// Completion race (#21590 ARK P2): the owning process's result reader clears the compaction flags under p.mu
+	// and only afterwards calls compactionEnded to move the record out of Running. A sweep landing in that gap
+	// must NOT fail the compaction: the live process is the same generation that owns the record's StartedAt.
+	const id4 = "44444444-5555-6666-7777-888888888888"
+	finishStart := time.Now().Add(-30 * time.Second).UTC()
+	n.state.put(id4, sessionState{Compaction: &proto.Compaction{State: proto.CompactionRunning, StartedAt: finishStart}})
+	finishing := &assistantProc{id: id4, agent: "claude", exited: make(chan struct{}),
+		compactionStartedAt: finishStart} // flags already cleared by the result reader
+	n.procs[id4] = finishing
+	n.sweepCompactions()
+	st4, _ := n.state.get(id4)
+	if st4.Compaction == nil || st4.Compaction.State != proto.CompactionRunning {
+		t.Fatalf("completion-window compaction was falsely failed: %+v", st4.Compaction)
+	}
 }
