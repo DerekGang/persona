@@ -242,27 +242,44 @@ func dynamicCommandName(name string) bool {
 // a command substitution ($(…), `…`) or a process substitution (<(…), >(…)).
 // Unlike a scan of the quote-stripped Words, the parsed AST keeps single-quoted
 // parts literal: '$' and backticks inside a single-quoted Python string are data
-// the shell passes through unchanged. A segment the parser cannot read falls back
-// to the quote-stripped word scan the guard used before, so classification never
-// becomes more permissive on an unparseable shape.
+// the shell passes through unchanged. The walk visits every CallExpr, so a
+// wrapper statement such as `time python3 -c "$CODE"` (a *syntax.TimeClause
+// whose inner call is not the top-level statement) is inspected too. A segment
+// the parser cannot read falls back to the quote-stripped word scan the guard
+// used before, so classification never becomes more permissive on an
+// unparseable shape.
 func segmentArgsHaveShellExpansion(segmentText string, decodedWords []string) bool {
 	tree, err := syntax.NewParser().Parse(strings.NewReader(segmentText), "")
-	if err != nil || len(tree.Stmts) != 1 {
-		if len(decodedWords) <= 1 {
+	if err != nil {
+		return decodedWordsContainExpansion(decodedWords)
+	}
+	found := false
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if found {
 			return false
 		}
-		return strings.ContainsAny(strings.Join(decodedWords[1:], " "), "$`")
-	}
-	call, ok := tree.Stmts[0].Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Args) <= 1 {
-		return false
-	}
-	for _, word := range call.Args[1:] { // argv[0] is the interpreter; its own spelling is not code
-		if wordHasShellExpansion(word) {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok {
 			return true
 		}
+		for _, word := range call.Args[1:] { // argv[0] is the command spelling
+			if wordHasShellExpansion(word) {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// decodedWordsContainExpansion is the pre-AST guard scan over quote-stripped
+// splitter words (used only when the segment text does not parse).
+func decodedWordsContainExpansion(decodedWords []string) bool {
+	if len(decodedWords) <= 1 {
+		return false
 	}
-	return false
+	return strings.ContainsAny(strings.Join(decodedWords[1:], " "), "$`")
 }
 
 // wordHasShellExpansion walks one parsed shell word for expansion nodes. A

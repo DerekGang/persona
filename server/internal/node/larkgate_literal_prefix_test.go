@@ -589,6 +589,13 @@ func TestLarkLiteralFileOutput(t *testing.T) {
 		{"single-quoted Python data with both expansion marks stays inert", batch + "\npython3 -c 'print(\"cost $5 and `x`\")'", 0},
 		// The same marks inside DOUBLE quotes are real shell expansions and stay conservative.
 		{"double-quoted Python code with a dollar expansion stays blocked", batch + "\npython3 -c \"print('cost $5')\"", 1},
+		// ARK P1 on #23571: the `time` keyword wraps the call as a TimeClause; the AST walk must still see the
+		// expansion in the double-quoted code word and keep asking.
+		{"time-wrapped inline python from a variable stays blocked", batch + "\ntime python3 -c \"$CODE\"", 1},
+		{"time-wrapped braced variable stays blocked", batch + "\ntime python3 -c \"import json; ${CODE}\"", 1},
+		{"time-wrapped command substitution stays blocked", batch + "\ntime python3 -c \"$(cat /tmp/example/payload)\"", 1},
+		// The same time wrapper with single-quoted literal data stays inert.
+		{"time-wrapped single-quoted Python data stays inert", batch + "\ntime python3 -c 'print(\"cost $5 and `x`\")'", 0},
 		{"append and stderr file", bind + fetch + " >> /tmp/example/one.json 2> /tmp/example/err.log; " + fetch, 0},
 		{"stdout file and stderr merge", bind + fetch + " > /tmp/example/one.json 2>&1 && " + fetch, 0},
 		{"both streams to a file", bind + fetch + " &> /tmp/example/one.json; " + fetch + " &>> /tmp/example/one.json", 0},
