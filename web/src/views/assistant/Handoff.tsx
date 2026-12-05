@@ -8,7 +8,7 @@ import { openAgent, openTask } from "../../lib/handoff";
 import { field, sentByPersona, startFailure, type DisplayLine, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { startFailureCardLine } from "../../lib/start-failure";
 import { interruption, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoAgent, type TodoStatus } from "../../lib/todos";
-import { ago, stateOf } from "../../lib/format";
+import { stateOf, when } from "../../lib/format";
 import { stateName } from "../../lib/state-labels";
 import { taskSessionLookup, useStore, type State } from "../../lib/store";
 import { PHONE, useMedia } from "../../lib/viewport";
@@ -131,15 +131,16 @@ export function sessionIn(s: State, mid: string, sid: string): Session | undefin
 }
 
 /** "last active 3 minutes ago", from the Agent's latest step or update; undefined without either. `compact`: a phone's
- *  narrow card, where the time alone follows the history mark ("3 min. ago"). */
+ *  narrow card, where the bare rule words follow the history mark. Both forms use the one time rule (#23768): within the
+ *  local calendar day the relative words, before today the date (never "yesterday"/"3 days ago"). */
 export function lastActive(session: Pick<Session, "activity_at" | "updated_at"> | undefined, now = Date.now(), compact = false): string | undefined {
   const at = session?.activity_at || session?.updated_at;
   const ts = at ? Date.parse(at) : NaN;
   if (!Number.isFinite(ts)) return undefined;
-  if (compact) return ago(at, now, "short") || undefined;
   if (now - ts < 45_000) return t("assistant-tasks.handoff_active_now");
-  const when = ago(at, now);
-  return when ? t("assistant-tasks.handoff_last_active", { when }) : undefined;
+  const words = when(at, now);
+  if (!words) return undefined;
+  return compact ? words : t("assistant-tasks.handoff_last_active", { when: words });
 }
 
 /** `row`: one row of a hand-off group's card (HandoffGroup.tsx), no card of its own, its open arrow on hover. */

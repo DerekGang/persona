@@ -13,7 +13,7 @@ import { ApiError, errorText } from "../../lib/api";
 import { EvidenceLink } from "./EvidenceLink";
 import { DecisionReply, decisionReplyTarget } from "./DecisionReply";
 import { acceptBrief, type AskAnswer } from "../../lib/accept-brief";
-import { clock } from "../../lib/format";
+import { clock, when } from "../../lib/format";
 import { navigate } from "../../lib/router";
 import { hubHas, refreshTodos, useStore } from "../../lib/store";
 import { askOptions, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
@@ -82,7 +82,10 @@ function sourceLines(ask: TodoAsk, loc: string): string[] {
   }
   const from = ask.from;
   if (from) {
-    const date = clock(from.at) || loc;
+    // #23768: the source moment is a past moment, so it follows the one time rule (today's relative words, before
+    // today the date); the exact time stays available via the shared rule's hover/SR contract where the sentence
+    // renders it. The future default-line deadline above still uses clock().
+    const date = when(from.at) || loc;
     const head = from.main
       ? t("assistant-decisionrow.source_from_main", { date })
       : from.title

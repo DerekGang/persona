@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { changedAnswers, formAnswers, initialPicks, latestAnswers, loadDelegated, reanswer, reanswerChanged, sameAnswer, type DelegatedAnswer, type Reanswer, type ReanswerResult } from "../../lib/delegate";
-import { ago, sessionCan } from "../../lib/format";
+import { sessionCan } from "../../lib/format";
+import { When } from "../../ui/When";
 import { composing } from "../../lib/send-history";
 import { dropDelegated, getSession, noteReanswer, useStore } from "../../lib/store";
 import type { Question, Session } from "../../lib/types";
@@ -122,7 +123,7 @@ function DelegatedHistoryView({ session, rows, error, onRetry, reanswered, canCh
         <div className="divide-y divide-line overflow-hidden rounded-[10px] bg-inset shadow-hairline">
           {rows!.map((d) => (
             <div key={d.ix.id} data-delegated-row className="px-3 py-2.5">
-              {d.at > 0 && <span className="mb-1 block text-[11px] text-ink-3">{ago(new Date(d.at).toISOString())}</span>}
+              {d.at > 0 && <When at={new Date(d.at).toISOString()} className="mb-1 block text-[11px] text-ink-3" />}
               <DelegatedBody d={d} manager={d.ix.manager ?? session.manager} reanswered={reanswered !== undefined ? (reanswered[d.ix.id] ?? null) : undefined} canChange={canChange} onReanswer={onReanswer} onSuccess={onSuccess} />
             </div>
           ))}
