@@ -411,7 +411,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
 
           {archivedView ? (
             <>
-              {archived.length === 0 && !loading && !error && !searching && !activeTag && (
+              {archived.length === 0 && !loading && !error && !searching && !activeTag && !needsActionOnly && (
                 <Empty icon="archive" title={t("assistant-history.archived_empty_title")} />
               )}
               <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">

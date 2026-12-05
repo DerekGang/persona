@@ -180,6 +180,28 @@ describe("All chats top Archived chip (#21060)", () => {
     expect(host.textContent).not.toContain("暂无已归档对话");
   });
 
+  it("does not stack the Archived empty state with the needs-action empty (#21124 ARK P3)", async () => {
+    // A non-archived chat with a pending topic makes the Needs-action chip appear; the archived row has no pending
+    // topics, so enabling that filter empties the archived bucket. The needs-action empty must own the message alone.
+    hub.fetched = [
+      conv("main"),
+      conv("back", { archived: true } as Partial<Session>),
+      conv("keep"),
+      conv("topic", { topic_summary: { needs_action: 1, resolved: 0, total: 1, freshness: "fresh", version: 1 } } as Partial<Session>),
+    ];
+    hub.state = {
+      assistant: { machine_id: "server", main: "main", conversations: hub.fetched },
+      sessions: { server: hub.fetched },
+    };
+    await mount("archived");
+    const needsChip = [...host.querySelectorAll("button[aria-pressed]")].find((b) => b.textContent?.includes("待处理议题")) as HTMLButtonElement;
+    expect(needsChip).toBeTruthy();
+    await act(async () => needsChip.click());
+    await flush();
+    expect(host.textContent).toContain("暂无含待处理议题的对话");
+    expect(host.textContent).not.toContain("暂无已归档对话");
+  });
+
   it("removes an unarchived row from the view and decrements the chip count optimistically", async () => {
     await mount("archived");
     expect(archivedChip()?.textContent?.replace(/\s+/g, "")).toContain("已归档1");
