@@ -420,7 +420,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
                 ))}
               </div>
               {archived.length > 0 && (
-                <p className="mt-1.5 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("assistant-history.archived_footer")}</p>
+                <p className="mt-1.5 px-1 text-xs leading-relaxed text-ink-3">{t("assistant-history.archived_footer")}</p>
               )}
             </>
           ) : (
