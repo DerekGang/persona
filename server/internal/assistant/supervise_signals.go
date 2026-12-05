@@ -398,14 +398,21 @@ func (g superviseSignal) custodyClass() custody.Class {
 func (g superviseSignal) immediate() bool { return g.custodyClass().AtOnce() }
 
 type superviseBook struct {
-	routingMu   sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
-	mu          sync.Mutex
-	writeMu     sync.Mutex        // one ledger write at a time (updateSupervision)
-	sentinelMu  sync.Mutex        // serializes read-modify-write of the #18675 sentinel recovery budget document
-	roundEpochs map[string]uint64 // by todo, protected by writeMu; distinguishes a new round from a scope's state reset
-	digestMu    sync.Mutex        // one whole digest, including todo and durable-pending restoration; teardown drains it
-	dedupMu     sync.Mutex        // serializes digest reservations and delivery
-	dedup       map[string]superviseFingerprint
+	routingMu  sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
+	mu         sync.Mutex
+	writeMu    sync.Mutex // one ledger write at a time (updateSupervision)
+	sentinelMu sync.Mutex // serializes read-modify-write of the #18675 sentinel recovery budget document
+	// sentinelInflight tracks tasks whose bounded nudge delivery (a stopped-agent resume can take minutes plus
+	// compaction) is running on a worker goroutine, so a later 30 s sweep does not dispatch a duplicate attempt while
+	// the first delivery is still out (#19627 ARK R6 P2). Guarded by sentinelInflightMu; sentinelWg drains the
+	// workers (tests wait on it at cleanup).
+	sentinelInflightMu sync.Mutex
+	sentinelInflight   map[string]struct{}
+	sentinelWg         sync.WaitGroup
+	roundEpochs        map[string]uint64 // by todo, protected by writeMu; distinguishes a new round from a scope's state reset
+	digestMu           sync.Mutex        // one whole digest, including todo and durable-pending restoration; teardown drains it
+	dedupMu            sync.Mutex        // serializes digest reservations and delivery
+	dedup              map[string]superviseFingerprint
 	// failedBatchMu serializes the durable leader-failure cooldown document. failedBatches is its memory-only
 	// fallback when this manager has no store; failedBatchesLoaded says whether deferred members were restored.
 	failedBatchMu       sync.Mutex

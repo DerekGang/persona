@@ -307,70 +307,134 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		Attempt: ep.Attempts + 1,
 		Cap:     cap,
 	})
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
-	defer cancel()
 	msgID := sentinelRecoveryMsgID(t.ID, ep.EpisodeKey, ep.Attempts+1)
-	// The sentinel often follows an OOM/self-exit/restart that leaves the terminal agent in the read-only stopped
-	// state (agent_stopped refuses a plain session.send). Route such a target through the guarded supervisor resume
-	// path (resumeAllowed + session.start + send), the same path a rework uses; if supervisor resume is not allowed the
-	// error is returned and the episode stays armed for the cap/escalation path rather than spinning on a dead send.
-	if stoppedAgent(target) {
-		if _, err := s.resumeStoppedTaskAgent(sendCtx, t, target, prompt); err != nil {
-			s.logf("sentinel recovery: task %s resume nudge %d refused/failed: %v", t.ID, ep.Attempts+1, err)
-			// A refused resume is a failed recovery attempt: count it against the budget AND keep the episode armed
-			// (Pending stays true). Clearing Pending here would park the episode in the Pending=false/Escalated=false
-			// state that the sweep entry guard drops before the cap branch, making the one-time escalation unreachable
-			// and stranding the task with its ordinary stop signal already suppressed (#19627 self-review r5;
-			// reproduced by a two-sweep probe). LastAt applies the spacing to the retry; at the cap the next fresh-doc
-			// sweep emits the escalation before the spacing gate.
-			s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
-				cur := d[t.ID]
-				cur.Attempts++
+	// The RPC delivery is dispatched to a worker: the stopped-agent resume path can block for minutes plus compaction
+	// (resumeAndSend allows 5m, or 15m with compaction, and rebuilds its own context), and even the direct send can
+	// wait up to its timeout. Running either inline on this single superviseLoop goroutine would stall every other
+	// supervised task's signals, digest and relay sweeps while one restart is slow (#19627 ARK R6 P2, inline
+	// 4812289758). The durable episode stays Pending until the worker records the outcome; the in-flight set keeps a
+	// later sweep from dispatching a duplicate for the same task.
+	s.dispatchSentinelNudge(ctx, t, sentinelNudgeDelivery{
+		todoID:     t.ID,
+		episodeKey: ep.EpisodeKey,
+		attempt:    ep.Attempts + 1,
+		cap:        cap,
+		target:     target,
+		prompt:     prompt,
+		msgID:      msgID,
+		stopped:    stoppedAgent(target),
+	})
+}
+
+// sentinelNudgeDelivery is one armed nudge's immutable dispatch descriptor, built on the sweep goroutine after all
+// synchronous gates (cap, spacing, supersession, target readiness, reporter stop) pass.
+type sentinelNudgeDelivery struct {
+	todoID     string
+	episodeKey string
+	attempt    int
+	cap        int
+	target     proto.Session
+	prompt     string
+	msgID      string
+	stopped    bool
+}
+
+// dispatchSentinelNudge starts one nudge delivery off the supervision loop unless a delivery for the same task is
+// already in flight. The in-flight set is process-local: a hub restart loses it, and the durable Pending episode
+// re-arms the nudge on the next sweep (the attempt count is only advanced when a delivery settles).
+func (s *Service) dispatchSentinelNudge(sweepCtx context.Context, t Todo, d sentinelNudgeDelivery) {
+	b := &s.supervise
+	b.sentinelInflightMu.Lock()
+	if b.sentinelInflight == nil {
+		b.sentinelInflight = map[string]struct{}{}
+	}
+	if _, busy := b.sentinelInflight[t.ID]; busy {
+		s.logf("sentinel recovery: task %s nudge %d already in flight; skip duplicate sweep dispatch", t.ID, d.attempt)
+		b.sentinelInflightMu.Unlock()
+		return
+	}
+	b.sentinelInflight[t.ID] = struct{}{}
+	b.sentinelWg.Add(1)
+	b.sentinelInflightMu.Unlock()
+	go func() {
+		defer b.sentinelWg.Done()
+		defer func() {
+			b.sentinelInflightMu.Lock()
+			delete(b.sentinelInflight, t.ID)
+			b.sentinelInflightMu.Unlock()
+		}()
+		// Detach from the sweep's context: the loop's context is tied to manager lifetime, while a resume is allowed
+		// its own multi-minute budget exactly like the background offline-resume path in sendTaskInput.
+		s.deliverSentinelNudge(context.WithoutCancel(sweepCtx), t, d)
+	}()
+}
+
+// deliverSentinelNudge performs the nudge RPC and records the outcome in the durable episode budget. It runs on a
+// worker goroutine; all budget read-modify-write still goes through the serialized mutateSentinelDoc seam.
+func (s *Service) deliverSentinelNudge(ctx context.Context, t Todo, d sentinelNudgeDelivery) {
+	// settle records the outcome only while the budget episode is still the exact stretch this delivery was
+	// dispatched for. While the RPC was out (a stopped resume can take minutes), a later sweep may have cleared the
+	// episode (task reached review/closed, reopen generation changed) or a newer sentinel stretch may have replaced
+	// it; writing the outcome onto the reloaded doc would resurrect a cleared episode or mis-account the new one
+	// (#19627 ARK R6 offload race). The in-flight marker is released by the caller's defer regardless.
+	settle := func(delivered bool) {
+		s.mutateSentinelDoc(ctx, func(doc sentinelRecoveryDoc) bool {
+			cur, ok := doc[t.ID]
+			if !ok || cur.EpisodeKey != d.episodeKey {
+				s.logf("sentinel recovery: task %s nudge %d settled after episode %q was cleared/replaced; skip accounting", t.ID, d.attempt, d.episodeKey)
+				return false
+			}
+			cur.Attempts++
+			cur.LastAt = time.Now().UTC()
+			if delivered {
+				cur.Pending = false
+				cur.LastMsgID = d.msgID
+			} else {
+				// A refused/failed delivery keeps the episode armed (Pending stays true): clearing Pending here would
+				// park it in the Pending=false/Escalated=false state the sweep entry guard drops before the cap branch,
+				// making the one-time escalation unreachable and stranding the task with its ordinary stop signal
+				// already suppressed (#19627 self-review r5; reproduced by a two-sweep probe). LastAt applies the
+				// spacing to the retry; at the cap the next fresh-doc sweep emits the escalation before the spacing gate.
 				cur.Pending = true
-				cur.LastAt = time.Now().UTC()
-				d[t.ID] = cur
-				return true
-			})
+			}
+			doc[t.ID] = cur
+			return true
+		})
+	}
+	if d.stopped {
+		// The sentinel often follows an OOM/self-exit/restart that leaves the terminal agent in the read-only stopped
+		// state (agent_stopped refuses a plain session.send). Route such a target through the guarded supervisor resume
+		// path (resumeAllowed + session.start + send), the same path a rework uses; if supervisor resume is not allowed
+		// the error is recorded and the episode stays armed for the cap/escalation path rather than spinning on a dead
+		// send. resumeAndSend derives its own 5m (15m with compaction) timeout from the detached context.
+		if _, err := s.resumeStoppedTaskAgent(ctx, t, d.target, d.prompt); err != nil {
+			s.logf("sentinel recovery: task %s resume nudge %d refused/failed: %v", t.ID, d.attempt, err)
+			settle(false)
 			return
 		}
 	} else {
 		// Send directly to the settled target session (machine+sid) with a stable id, rather than sendToTask's
 		// pickTaskAgent ranking, so the nudge never lands on a busy sibling. This is the same DeviceSessionSend path
 		// the supervised recovery uses elsewhere (sendWorkText / recoveryDelivery.send).
+		sendCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+		defer cancel()
 		params := map[string]any{
-			"session_id":    target.SessionID,
-			"text":          prompt,
-			"client_msg_id": msgID,
+			"session_id":    d.target.SessionID,
+			"text":          d.prompt,
+			"client_msg_id": d.msgID,
 		}
-		if err := s.call(sendCtx, target.MachineID, DeviceSessionSend, params, nil); err != nil {
-			s.logf("sentinel recovery: task %s nudge %d failed: %v", t.ID, ep.Attempts+1, err)
+		if err := s.call(sendCtx, d.target.MachineID, DeviceSessionSend, params, nil); err != nil {
+			s.logf("sentinel recovery: task %s nudge %d failed: %v", t.ID, d.attempt, err)
 			// Count a persistent direct-send failure against the budget exactly like the stopped-resume branch:
 			// otherwise Attempts stays 0, Pending stays true and the planner retries every sweep forever while the
 			// cap/escalation is unreachable after superviseJudged suppressed the ordinary stop signal (#19627 ARK R5 P2,
-			// inline 4812064610 — e.g. a read-only/agent_stopped session that stoppedAgent does not classify). The
-			// episode stays armed (Pending true); at the cap the next fresh-doc sweep emits the one-time escalation.
-			s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
-				cur := d[t.ID]
-				cur.Attempts++
-				cur.Pending = true
-				cur.LastAt = time.Now().UTC()
-				d[t.ID] = cur
-				return true
-			})
+			// inline 4812064610 — e.g. a read-only/agent_stopped session that stoppedAgent does not classify).
+			settle(false)
 			return
 		}
 	}
-	now = time.Now().UTC()
-	s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
-		cur := d[t.ID]
-		cur.Attempts++
-		cur.Pending = false
-		cur.LastAt = now
-		cur.LastMsgID = msgID
-		d[t.ID] = cur
-		return true
-	})
-	s.logf("sentinel recovery: task %s sent resume nudge %d/%d to %s/%s", t.ID, ep.Attempts+1, cap, target.MachineID, target.SessionID)
+	settle(true)
+	s.logf("sentinel recovery: task %s sent resume nudge %d/%d to %s/%s", t.ID, d.attempt, d.cap, d.target.MachineID, d.target.SessionID)
 }
 
 // sentinelTurnSuperseded reports whether the episode's originating work turn is no longer the task's latest judged

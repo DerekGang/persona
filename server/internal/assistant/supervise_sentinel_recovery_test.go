@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +21,37 @@ import (
 func newSentinelService(t *testing.T) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	st := &sentinelPlanStore{planMemStore: &planMemStore{memStore: memStoreOf(map[string][]byte{}), plans: map[string]db.TaskPlanRow{}}}
-	return newSupervisedServiceOn(t, st)
+	s, f, todo := newSupervisedServiceOn(t, st)
+	// The R6 offload runs nudge deliveries on worker goroutines; every sentinel test must let those settle before the
+	// fixture (and its fake hub) is torn down.
+	t.Cleanup(func() { waitSentinelNudgeWorkers(t, s) })
+	return s, f, todo
+}
+
+// waitSentinelNudgeWorkers waits for all off-sweep sentinel nudge deliveries to finish their accounting.
+func waitSentinelNudgeWorkers(t *testing.T, s *Service) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		s.supervise.sentinelWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sentinel recovery nudge worker outlived the test")
+	}
+}
+
+// lastAgentSentParams returns the most recent session.send params recorded by the fake, under the fake's lock: the
+// nudge delivery now runs on a worker goroutine (#19627 ARK R6 P2), so reading f.agentSent directly races.
+func lastAgentSentParams(f *fakeHub) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.agentSent) == 0 {
+		return nil
+	}
+	return f.agentSent[len(f.agentSent)-1]
 }
 
 // sentinelPlanStore fills the plan-state update that the shared planMemStore test double leaves to noPlans.
@@ -90,8 +122,11 @@ func TestSentinelRecoverySendsBoundedNudge(t *testing.T) {
 	if !strings.Contains(sent[0], sentinelRecoveryPromptMarker) || !strings.Contains(sent[0], "No response requested.") {
 		t.Fatalf("nudge prompt missing marker/sentinel: %q", sent[0])
 	}
-	doc = sentinelBudget(t, s)
-	ep = doc[todo.ID]
+	// The delivery runs on an off-sweep worker (#19627 ARK R6 P2); wait for its durable accounting.
+	waitFor(t, "the nudge episode accounting", func() bool {
+		return sentinelBudget(t, s)[todo.ID].Attempts == 1 && !sentinelBudget(t, s)[todo.ID].Pending
+	})
+	ep = sentinelBudget(t, s)[todo.ID]
 	if ep.Attempts != 1 || ep.Pending {
 		t.Fatalf("episode after nudge = %+v, want attempts 1 pending false", ep)
 	}
@@ -262,20 +297,25 @@ func TestSentinelRecoveryMultiAgentTargeting(t *testing.T) {
 	}
 
 	// All settled: target is the most recently updated idle session s2, and the send carries its session id.
+	f.mu.Lock()
 	f.agentSent = nil
+	f.mu.Unlock()
 	idle := []proto.Session{
 		{SessionID: "s1", MachineID: "box", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread, UpdatedAt: old},
 		{SessionID: "s2", MachineID: "box", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread, UpdatedAt: newer},
 	}
 	s.maybeSentinelRecovery(ctx, todo, idle, machineSessions{}, time.Now())
-	waitFor(t, "the nudge to the idle target", func() bool { return len(f.agentSent) == 1 })
-	params := f.agentSent[0]
+	waitFor(t, "the nudge to the idle target", func() bool { return len(sentToAgent(f)) == 1 })
+	params := lastAgentSentParams(f)
 	if sid, _ := params["session_id"].(string); sid != "s2" {
 		t.Fatalf("nudge target session = %v, want s2 (most recent settled)", params["session_id"])
 	}
 	if mid, _ := params["client_msg_id"].(string); !strings.Contains(mid, "sentinel-recovery:"+todo.ID+":ep:1") {
 		t.Fatalf("client_msg_id = %q", mid)
 	}
+	waitFor(t, "the idle-target episode accounting", func() bool {
+		return sentinelBudget(t, s)[todo.ID].Attempts == 1
+	})
 	if ep := sentinelBudget(t, s)[todo.ID]; ep.Attempts != 1 {
 		t.Fatalf("attempts = %d, want 1", ep.Attempts)
 	}
@@ -300,6 +340,9 @@ func TestSentinelRecoveryResumesStoppedTarget(t *testing.T) {
 
 	// The resume path is attempted (the fake records the session.start route; the guard's refusal is logged).
 	waitFor(t, "the resume session.start", func() bool { return len(startCalls(f)) >= 1 })
+	waitFor(t, "the stopped-resume attempt accounting", func() bool {
+		return sentinelBudget(t, s)[todo.ID].Attempts == 1
+	})
 	ep := sentinelBudget(t, s)[todo.ID]
 	if ep.Attempts != 1 {
 		t.Fatalf("episode after stopped resume refusal = %+v, want attempts 1", ep)
@@ -332,6 +375,9 @@ func TestSentinelRecoveryRefusedResumeConvergesToEscalation(t *testing.T) {
 
 	// Sweep 1: resume guard refuses (fake session has no stop cause); attempt counted, episode stays armed at cap.
 	s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now())
+	waitFor(t, "the refused-resume attempt accounting", func() bool {
+		return sentinelBudget(t, s)[todo.ID].Attempts == 1
+	})
 	ep := sentinelBudget(t, s)[todo.ID]
 	if ep.Attempts != 1 || !ep.Pending || ep.Escalated {
 		t.Fatalf("after refused attempt = %+v, want attempts 1 pending true escalated false", ep)
@@ -409,6 +455,9 @@ func TestSentinelRecoveryDirectSendFailureConvergesToEscalation(t *testing.T) {
 
 	// Sweep 1: direct send fails; the failed attempt must be counted and the episode stay armed at the cap.
 	s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now())
+	waitFor(t, "the failed direct-send attempt accounting", func() bool {
+		return sentinelBudget(t, s)[todo.ID].Attempts == 1
+	})
 	ep := sentinelBudget(t, s)[todo.ID]
 	if ep.Attempts != 1 || !ep.Pending || ep.Escalated {
 		t.Fatalf("after failed direct send = %+v, want attempts 1 pending true escalated false", ep)
@@ -436,6 +485,134 @@ func TestSentinelRecoveryDirectSendFailureConvergesToEscalation(t *testing.T) {
 	ep = sentinelBudget(t, s)[todo.ID]
 	if !ep.Escalated || ep.Pending {
 		t.Fatalf("after cap sweep = %+v, want escalated true pending false", ep)
+	}
+}
+
+// Round-6 P2 (ARK inline 4812289758, confidence 0.62): the nudge RPC — a stopped-agent resume that can block for
+// minutes plus compaction, or a direct send up to its timeout — must not run inline on the single superviseLoop
+// goroutine, where one slow restart would stall every supervised task's signals, digest and relay sweeps. The
+// planner must dispatch the delivery to a worker and return; while that delivery is in flight, a later sweep with a
+// freshly loaded document must not dispatch a duplicate for the same task.
+func TestSentinelRecoveryNudgeDeliveryOffLoopAndDedupedInFlight(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	agent := sentinelTestAgents()[0] // settled done/unread -> direct DeviceSessionSend branch
+	f.setSessions("box", agent)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var hookOnce sync.Once
+	var acceptedSends atomic.Int32
+	// Block the session.send call inside the fake (no fake lock held) until the test releases it, so the delivery is
+	// observably in flight. The gate hook is one-shot in the fake; the accepted-send counter below is the duplicate
+	// RPC proof (a second worker's send would reach deviceCall and count while the first is still blocked).
+	f.beforeSend = func() {
+		hookOnce.Do(func() { close(entered) })
+		<-release
+	}
+	f.onSend = func(*fakeHub, map[string]any) { acceptedSends.Add(1) }
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep", WorkKey: "w", Pending: true,
+	}})
+	agents := []proto.Session{agent}
+
+	plannerReturned := make(chan struct{})
+	go func() {
+		s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now())
+		close(plannerReturned)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the nudge send never reached the fake hub")
+	}
+	// The planner call must already be back: the RPC runs on a worker, not on the sweep goroutine. Against the old
+	// inline implementation this select times out.
+	select {
+	case <-plannerReturned:
+	case <-time.After(2 * time.Second):
+		close(release) // unblock the worker so the test cleanup can drain it
+		t.Fatal("maybeSentinelRecovery blocked on the nudge RPC: delivery is not off the supervision loop (#19627 ARK R6 P2)")
+	}
+
+	// A second sweep (freshly loaded durable doc, as production superviseWatch does each 30 s tick) while the first
+	// delivery is still blocked must skip dispatch via the process-local in-flight set: no second accepted send.
+	s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now().Add(time.Second))
+	s.supervise.sentinelInflightMu.Lock()
+	_, busy := s.supervise.sentinelInflight[todo.ID]
+	s.supervise.sentinelInflightMu.Unlock()
+	if !busy {
+		t.Fatal("the in-flight set should track the task's running nudge delivery")
+	}
+	if got := acceptedSends.Load(); got != 0 {
+		t.Fatalf("accepted sends while the first delivery is blocked = %d, want 0 (a duplicate dispatch reached the hub)", got)
+	}
+
+	close(release)
+	waitFor(t, "the off-loop nudge's durable accounting", func() bool {
+		ep := sentinelBudget(t, s)[todo.ID]
+		return ep.Attempts == 1 && !ep.Pending
+	})
+	if got := acceptedSends.Load(); got != 1 {
+		t.Fatalf("accepted sends after settlement = %d, want exactly 1", got)
+	}
+	s.supervise.sentinelInflightMu.Lock()
+	_, busy = s.supervise.sentinelInflight[todo.ID]
+	s.supervise.sentinelInflightMu.Unlock()
+	if busy {
+		t.Fatal("the in-flight marker was not released after the delivery settled")
+	}
+}
+
+// Round-6 offload race: while a worker's nudge RPC is out (a stopped resume can take minutes), a later sweep can
+// clear the episode (task reached review/closed, reopen generation changed) or a newer sentinel stretch can replace
+// it. The worker's settlement must key its accounting to the dispatch's EpisodeKey and must not resurrect a cleared
+// episode or mis-account the new one.
+func TestSentinelRecoveryInFlightSettlementDoesNotResurrectClearedEpisode(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	agent := sentinelTestAgents()[0]
+	f.setSessions("box", agent)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var hookOnce sync.Once
+	f.beforeSend = func() {
+		hookOnce.Do(func() { close(entered) })
+		<-release
+	}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep1", WorkKey: "w1", Pending: true,
+	}})
+
+	s.maybeSentinelRecovery(ctx, todo, []proto.Session{agent}, machineSessions{}, time.Now())
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the nudge send never reached the fake hub")
+	}
+
+	// While the delivery is blocked in the RPC, a later sweep clears the episode (e.g. the task reached review).
+	s.clearSentinelRecovery(ctx, todo.ID)
+	if got := sentinelBudget(t, s); len(got) != 0 {
+		t.Fatalf("episode should be cleared while the delivery is in flight, got %+v", got)
+	}
+
+	close(release)
+	// Wait for the worker to finish settlement and release its in-flight marker.
+	waitFor(t, "the in-flight worker to settle", func() bool {
+		s.supervise.sentinelInflightMu.Lock()
+		_, busy := s.supervise.sentinelInflight[todo.ID]
+		s.supervise.sentinelInflightMu.Unlock()
+		return !busy
+	})
+	if got := sentinelBudget(t, s); len(got) != 0 {
+		t.Fatalf("a late settlement must not resurrect the cleared episode, got %+v", got)
+	}
+	if sent := sentToAgent(f); len(sent) != 1 {
+		t.Fatalf("the blocked nudge should still have been delivered once, got %d sends", len(sent))
 	}
 }
 
