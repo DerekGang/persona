@@ -236,6 +236,54 @@ func dynamicCommandName(name string) bool {
 	return strings.ContainsAny(name, "$`*?[]{}")
 }
 
+// segmentArgsHaveShellExpansion reports whether the argument words of one split
+// segment's command text contain an expansion the shell performs before the
+// interpreter runs the inline code: a parameter expansion ($VAR, ${VAR}, $5),
+// a command substitution ($(…), `…`) or a process substitution (<(…), >(…)).
+// Unlike a scan of the quote-stripped Words, the parsed AST keeps single-quoted
+// parts literal: '$' and backticks inside a single-quoted Python string are data
+// the shell passes through unchanged. A segment the parser cannot read falls back
+// to the quote-stripped word scan the guard used before, so classification never
+// becomes more permissive on an unparseable shape.
+func segmentArgsHaveShellExpansion(segmentText string, decodedWords []string) bool {
+	tree, err := syntax.NewParser().Parse(strings.NewReader(segmentText), "")
+	if err != nil || len(tree.Stmts) != 1 {
+		if len(decodedWords) <= 1 {
+			return false
+		}
+		return strings.ContainsAny(strings.Join(decodedWords[1:], " "), "$`")
+	}
+	call, ok := tree.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) <= 1 {
+		return false
+	}
+	for _, word := range call.Args[1:] { // argv[0] is the interpreter; its own spelling is not code
+		if wordHasShellExpansion(word) {
+			return true
+		}
+	}
+	return false
+}
+
+// wordHasShellExpansion walks one parsed shell word for expansion nodes. A
+// *syntax.SglQuoted part has no expansion children: even $'…' ANSI-C quoting
+// only processes backslash escapes, never $ or backticks.
+func wordHasShellExpansion(word *syntax.Word) bool {
+	found := false
+	syntax.Walk(word, func(node syntax.Node) bool {
+		if found {
+			return false
+		}
+		switch node.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst:
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 // Inspect partial syntax trees too: a shell can execute complete statements before
 // reporting a later syntax error. Only executable positions expand the gate's scope.
 func shellCommandUnknown(cmd string, includeCLI bool, depth int) bool {

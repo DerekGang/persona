@@ -582,6 +582,13 @@ func TestLarkLiteralFileOutput(t *testing.T) {
 	}{
 		{"three redirected fetches", batch, 0},
 		{"three redirected fetches and inline JSON parsing", batch + "\npython3 -c 'import json; print(len(json.load(open(\"/tmp/example/one.json\"))))'", 0},
+		// Literal $/backtick inside a SINGLE-quoted -c word are Python string data, not shell expansions: the outer
+		// single quotes protect them, so the inert inline program must stay allowed (quote-aware AST detection).
+		{"single-quoted Python data with a literal backtick stays inert", batch + "\npython3 -c 's=\"see `lark-cli` docs\"; print(s)'", 0},
+		{"single-quoted Python data with a literal dollar stays inert", batch + "\npython3 -c 'print(\"cost $5\")'", 0},
+		{"single-quoted Python data with both expansion marks stays inert", batch + "\npython3 -c 'print(\"cost $5 and `x`\")'", 0},
+		// The same marks inside DOUBLE quotes are real shell expansions and stay conservative.
+		{"double-quoted Python code with a dollar expansion stays blocked", batch + "\npython3 -c \"print('cost $5')\"", 1},
 		{"append and stderr file", bind + fetch + " >> /tmp/example/one.json 2> /tmp/example/err.log; " + fetch, 0},
 		{"stdout file and stderr merge", bind + fetch + " > /tmp/example/one.json 2>&1 && " + fetch, 0},
 		{"both streams to a file", bind + fetch + " &> /tmp/example/one.json; " + fetch + " &>> /tmp/example/one.json", 0},
