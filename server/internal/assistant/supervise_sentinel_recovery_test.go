@@ -83,6 +83,14 @@ func withSentinelGap(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { sentinelRecoveryGap = old })
 }
 
+// withSentinelNotReadyBound makes the consecutive-unreadable-sweep bound deterministic for a test.
+func withSentinelNotReadyBound(t *testing.T, n int) {
+	t.Helper()
+	old := sentinelNotReadyMost
+	sentinelNotReadyMost = n
+	t.Cleanup(func() { sentinelNotReadyMost = old })
+}
+
 // sentinelTestAgents is the stopped, reachable task agent the planner expects.
 func sentinelTestAgents() []proto.Session {
 	return []proto.Session{{SessionID: "s1", MachineID: "box", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread}}
@@ -696,5 +704,106 @@ func TestSentinelRecoveryText(t *testing.T) {
 	}
 	if id := sentinelRecoveryMsgID("todo1", "ep", 1); !strings.Contains(id, "sentinel-recovery:todo1:ep:1") {
 		t.Fatalf("msg id malformed: %q", id)
+	}
+}
+
+// R8 P2 (inline 4813565442): when the armed worker is unreadable (machine session-list error / no live sessions),
+// every sweep used to return before advancing any budget, so the cap escalation was unreachable for the offline/OOM
+// case the feature targets. Consecutive unreadable sweeps now count and converge to the one-time interrupted
+// escalation at sentinelNotReadyMost, with no nudge dispatched.
+func TestSentinelRecoveryUnreadableWorkerEscalatesAtNotReadyBound(t *testing.T) {
+	withSentinelGap(t, 0)
+	withSentinelNotReadyBound(t, 3)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	// The task's agent is registered on "box"; the watch's machine session list reports a read failure (offline node).
+	lists := machineSessions{"box": {err: errors.New("session list unavailable: node offline")}}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-offline", WorkKey: "w-offline", Pending: true,
+	}})
+
+	for sweep := 1; sweep <= sentinelNotReadyMost; sweep++ {
+		s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), lists, time.Now().Add(time.Duration(sweep)*time.Second))
+	}
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("an unreadable worker must never receive a nudge, got %v", sent)
+	}
+	var esc string
+	waitFor(t, "the unreadable-worker escalation notice", func() bool {
+		for _, n := range f.notices() {
+			if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "could not be read or reached") {
+				esc = n
+				return true
+			}
+		}
+		return false
+	})
+	if !strings.Contains(esc, "3 consecutive supervision sweeps") {
+		t.Fatalf("escalation detail should carry the bound count: %q", esc)
+	}
+	ep := sentinelBudget(t, s)[todo.ID]
+	if !ep.Escalated || ep.Pending {
+		t.Fatalf("episode after the not-ready bound = %+v, want escalated true pending false", ep)
+	}
+	if ep.NotReady != sentinelNotReadyMost {
+		t.Fatalf("NotReady = %d, want %d (count retained on the escalated episode)", ep.NotReady, sentinelNotReadyMost)
+	}
+	// A further sweep with the durable Escalated flag must not re-emit.
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), lists, time.Now().Add(10*time.Second))
+	if count := countSentinelEscalationNotices(f); count != 1 {
+		t.Fatalf("unreadable escalation emitted %d times, want exactly 1; notices=%v", count, f.notices())
+	}
+}
+
+// A reachable but busy/unsettled worker (a working session) is an active-turn wait, not an outage: it must not
+// advance the unreadable bound or escalate, and no nudge is sent while the agent works.
+func TestSentinelRecoveryBusyReachableWorkerDoesNotCountNotReady(t *testing.T) {
+	withSentinelGap(t, 0)
+	withSentinelNotReadyBound(t, 2)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	working := []proto.Session{{SessionID: "s1", MachineID: "box", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking}}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-busy", WorkKey: "w-busy", Pending: true,
+	}})
+	for sweep := 0; sweep < 5; sweep++ {
+		s.maybeSentinelRecovery(ctx, todo, working, machineSessions{}, time.Now().Add(time.Duration(sweep)*time.Second))
+	}
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("a working agent must not be nudged: %v", sent)
+	}
+	if count := countSentinelEscalationNotices(f); count != 0 {
+		t.Fatalf("busy reachable worker must not escalate the outage bound, got %d notices: %v", count, f.notices())
+	}
+	ep := sentinelBudget(t, s)[todo.ID]
+	if ep.Escalated || ep.NotReady != 0 {
+		t.Fatalf("busy reachable sweeps must leave the episode unarmed by the outage bound: %+v", ep)
+	}
+}
+
+// Once the worker becomes readable and settled again after unreadable sweeps, the consecutive count resets; the
+// next ready sweep dispatches the bounded nudge instead of carrying the old streak toward escalation.
+func TestSentinelRecoveryNotReadyCountResetsWhenTargetBecomesReady(t *testing.T) {
+	withSentinelGap(t, 0)
+	withSentinelNotReadyBound(t, 3)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	listsOffline := machineSessions{"box": {err: errors.New("node offline")}}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-reset", WorkKey: "w-reset", Pending: true,
+	}})
+	// Two unreadable sweeps (bound is 3): count = 2, no escalation.
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), listsOffline, time.Now())
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), listsOffline, time.Now().Add(time.Second))
+	if ep := sentinelBudget(t, s)[todo.ID]; ep.NotReady != 2 || ep.Escalated {
+		t.Fatalf("after two offline sweeps = %+v, want NotReady 2 escalated false", ep)
+	}
+	// The node returns with a settled agent: the count clears and the nudge dispatches.
+	f.setSessions("box", sentinelTestAgents()[0])
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), machineSessions{}, time.Now().Add(2*time.Second))
+	waitFor(t, "the nudge after recovery", func() bool { return len(sentToAgent(f)) == 1 })
+	ep := sentinelBudget(t, s)[todo.ID]
+	if ep.NotReady != 0 {
+		t.Fatalf("NotReady should reset on a ready sweep, got %d", ep.NotReady)
 	}
 }

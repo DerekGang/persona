@@ -37,12 +37,20 @@ const (
 	sentinelRecoveryMaxNudgesDefault = 2
 	// sentinelRecoveryGapDefault is the minimum spacing between automatic nudges. Tests override the package var.
 	sentinelRecoveryGapDefault = 60 * time.Second
+	// sentinelNotReadyMostDefault bounds consecutive sweeps where the armed target cannot be read or has not
+	// settled (machine offline / session-list failure / a busy sibling). At the 30s supervise tick this is about
+	// two minutes; the bound mirrors placeholderSendFailMost so an unreachable worker still wakes the owner once
+	// instead of waiting silently through the whole outage (#19627 ARK R8 P2, inline 4813565442).
+	sentinelNotReadyMostDefault = 4
 	// sentinelRecoveryPromptMarker tags the hub's automatic resume instruction so logs and tests can identify it.
 	sentinelRecoveryPromptMarker = "[sentinel-recovery]"
 )
 
 // sentinelRecoveryGap is the mutable spacing used by the planner (overridable in tests).
 var sentinelRecoveryGap = sentinelRecoveryGapDefault
+
+// sentinelNotReadyMost is the mutable consecutive-not-ready sweep bound (overridable in tests).
+var sentinelNotReadyMost = sentinelNotReadyMostDefault
 
 // sentinelEpisode is one recovery episode for a task, keyed by task id in the settings document.
 type sentinelEpisode struct {
@@ -60,6 +68,12 @@ type sentinelEpisode struct {
 	LastAt time.Time `json:"last_at,omitempty"`
 	// LastMsgID is the stable client message id of the last nudge (idempotency/debug).
 	LastMsgID string `json:"last_msg_id,omitempty"`
+	// NotReady is the number of consecutive planner sweeps on which the armed target could not be read or had not
+	// settled (offline machine, session-list error, busy/unsettled agents). Unlike Attempts it advances without a
+	// delivery; reaching sentinelNotReadyMost converges to the same one-time sigInterrupted escalation so an
+	// unreachable worker does not strand the task silently after the ordinary stop signal was suppressed
+	// (#19627 ARK R8 P2). Any sweep that reaches the nudge dispatch path resets it to zero.
+	NotReady int `json:"not_ready,omitempty"`
 	// ReopenedAt is the task's ReopenedAt generation captured when the episode was armed (RFC3339Nano, "" when
 	// nil). If the task is closed and later reopened, ReopenedAt changes and the stale episode is discarded instead
 	// of nudging the reopened stretch without a new sentinel (#19627 review round 3 P2).
@@ -250,29 +264,7 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 
 	// Budget exhausted: emit the user-level interrupted escalation once.
 	if ep.Attempts >= cap {
-		if ep.Escalated {
-			return
-		}
-		if s.reporterStopped(ctx, t.Origin) {
-			return
-		}
-		detail := sentinelEscalationDetail(ep.Attempts)
-		s.signal(superviseSignal{
-			Todo:    t.ID,
-			Kind:    sigInterrupted,
-			Key:     "sentinel-recovery-exhausted@" + ep.EpisodeKey,
-			Detail:  detail,
-			Machine: firstAgentMachine(agents),
-			Session: firstAgentSession(agents),
-			At:      now,
-		})
-		s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
-			cur := d[t.ID]
-			cur.Escalated = true
-			cur.Pending = false
-			d[t.ID] = cur
-			return true
-		})
+		s.escalateSentinelRecovery(ctx, t, agents, now, ep, sentinelEscalationDetail(ep.Attempts))
 		return
 	}
 
@@ -296,7 +288,29 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 	// explicitly below.
 	target, ready := sentinelReadyTarget(t, agents, lists)
 	if !ready {
+		// Only the unreadable/unreachable class advances the outage bound: a machine whose session list errors or
+		// reports no live sessions cannot be nudged at all, and the generic watchdogs also hold on it, so without this
+		// count Attempts never grows and the cap escalation is unreachable for the OOM/outage case this feature targets
+		// (#19627 ARK R8 P2, inline 4813565442; mirrors placeholderSendFailMost). A reachable but busy/unsettled worker
+		// (working / needs-you / queued / starting) is a deliberate wait for an active turn and stays on the existing
+		// path; counting those would false-escalate while the agent is legitimately working.
+		if sentinelWorkerUnreadable(t, agents, lists) {
+			s.noteSentinelNotReady(ctx, t, agents, now, ep)
+		}
 		return
+	}
+	// A readable, settled target ends any unreachable streak: clear the consecutive count so a later outage starts
+	// a fresh bound.
+	if ep.NotReady != 0 {
+		s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+			cur, ok := d[t.ID]
+			if !ok || cur.EpisodeKey != ep.EpisodeKey || cur.NotReady == 0 {
+				return false
+			}
+			cur.NotReady = 0
+			d[t.ID] = cur
+			return true
+		})
 	}
 	if s.reporterStopped(ctx, t.Origin) {
 		return
@@ -324,6 +338,71 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		msgID:      msgID,
 		stopped:    stoppedAgent(target),
 	})
+}
+
+// escalateSentinelRecovery emits the one-time user-level sigInterrupted escalation for an exhausted or
+// unprogressable episode and persists the durable Escalated flag. It is the single escalation seam shared by the
+// nudge-attempt cap and the consecutive-not-ready bound; the signal key is the episode key so turn-signal dedupe
+// and the existing exactly-once tests apply to both paths.
+func (s *Service) escalateSentinelRecovery(ctx context.Context, t Todo, agents []proto.Session, now time.Time, ep sentinelEpisode, detail string) {
+	if ep.Escalated {
+		return
+	}
+	if s.reporterStopped(ctx, t.Origin) {
+		return
+	}
+	s.signal(superviseSignal{
+		Todo:    t.ID,
+		Kind:    sigInterrupted,
+		Key:     "sentinel-recovery-exhausted@" + ep.EpisodeKey,
+		Detail:  detail,
+		Machine: firstAgentMachine(agents),
+		Session: firstAgentSession(agents),
+		At:      now,
+	})
+	s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+		cur := d[t.ID]
+		cur.Escalated = true
+		cur.Pending = false
+		d[t.ID] = cur
+		return true
+	})
+}
+
+// noteSentinelNotReady accounts one planner sweep on which the armed target could not be read or had not settled.
+// The count is durable and consecutive (a later ready sweep resets it); at sentinelNotReadyMost it converges to the
+// same one-time escalation as the attempt cap so an offline/unsettled worker — the OOM/outage case the feature
+// targets — cannot leave the task silently waiting after its ordinary stop signal was suppressed (#19627 ARK R8 P2).
+func (s *Service) noteSentinelNotReady(ctx context.Context, t Todo, agents []proto.Session, now time.Time, ep sentinelEpisode) {
+	if ep.Escalated || s.reporterStopped(ctx, t.Origin) {
+		return
+	}
+	count := ep.NotReady + 1
+	if count < sentinelNotReadyMost {
+		s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+			cur, ok := d[t.ID]
+			if !ok || cur.EpisodeKey != ep.EpisodeKey {
+				return false
+			}
+			cur.NotReady = count
+			d[t.ID] = cur
+			return true
+		})
+		return
+	}
+	// At the bound, persist the final consecutive count before the shared escalation seam marks the episode
+	// escalated (its read-modify-write preserves the field), so the durable episode records how many sweeps the
+	// worker was unreadable for.
+	s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+		cur, ok := d[t.ID]
+		if !ok || cur.EpisodeKey != ep.EpisodeKey {
+			return false
+		}
+		cur.NotReady = count
+		d[t.ID] = cur
+		return true
+	})
+	s.escalateSentinelRecovery(ctx, t, agents, now, ep, sentinelNotReadyEscalationDetail(count))
 }
 
 // sentinelNudgeDelivery is one armed nudge's immutable dispatch descriptor, built on the sweep goroutine after all
@@ -491,6 +570,31 @@ func firstAgentMachine(agents []proto.Session) string {
 		}
 	}
 	return ""
+}
+
+// sentinelWorkerUnreadable classifies a not-ready target as an unreachable worker rather than a busy/unsettled but
+// reachable one. It is true when the task has no live agent sessions at all, or the machine session-list read failed
+// (machine offline / hub-to-node read error, surfaced as machineList.err by the watch). A reachable list whose
+// sessions are merely working/needs-you/queued/starting returns false and stays on the active-turn wait path.
+func sentinelWorkerUnreadable(t Todo, agents []proto.Session, lists machineSessions) bool {
+	if !cardlessAgentsReachable(t, lists) {
+		return true
+	}
+	for _, c := range agents {
+		if c.MachineID != "" {
+			return false
+		}
+	}
+	return len(agents) == 0
+}
+
+// sentinelNotReadyEscalationDetail is the owner-facing cause for the unreachable-worker bound. It carries only the
+// fixed sentinel name and the consecutive-sweep count, never host paths or errors.
+func sentinelNotReadyEscalationDetail(sweeps int) string {
+	return "The agent's turn ended with the runtime sentinel \"No response requested.\" (often after an interrupted tool " +
+		"call or a node OOM cascade), but the task's worker could not be read or reached for " + strconv.Itoa(sweeps) +
+		" consecutive supervision sweeps; the automatic resume could not be dispatched, so the task needs an owner check " +
+		"of the node or its connection."
 }
 
 func firstAgentSession(agents []proto.Session) string {
