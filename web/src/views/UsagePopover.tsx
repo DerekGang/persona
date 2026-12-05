@@ -1074,7 +1074,13 @@ function ProviderCard({
           </span>
         )}
         {singleAcct && (canAliasUsageAccount(singleAcct) || (mergedSingle && singleShowPin)) && (
-          <span className="usage-acct-actions flex shrink-0 items-center gap-0.5" data-has-pinned={singlePinned ? "true" : "false"}>
+          <span
+            className="usage-acct-actions flex shrink-0 items-center gap-0.5"
+            data-has-pinned={singlePinned ? "true" : "false"}
+            // #23729: this merged header's end already holds the plan chip and/or the reading age; keep the actions
+            // in flow with reserved room instead of overlaying them on top of that content.
+            data-actions-flow={singlePlan || singleHeaderAge ? "true" : undefined}
+          >
             <AliasButton account={singleAcct} onEdit={onEditAlias} size={20} iconSize={11} className="usage-row-action" />
             {mergedSingle && singleShowPin && (
               <PinToggle
@@ -1622,7 +1628,13 @@ function AccountSection({
                 </span>
               )}
               {(canAliasUsageAccount(a) || showPin) && (
-                <span className="usage-acct-actions flex shrink-0 items-center gap-0.5" data-has-pinned={pinned ? "true" : "false"}>
+                <span
+                  className="usage-acct-actions flex shrink-0 items-center gap-0.5"
+                  data-has-pinned={pinned ? "true" : "false"}
+                  // #23729: the plan chip shares this name row's end; keep the actions in flow so the chip is not
+                  // covered by the hover overlay. The age lives on the meta line below and does not share this end.
+                  data-actions-flow={plan ? "true" : undefined}
+                >
                   <AliasButton account={a} onEdit={onEditAlias} size={20} iconSize={11} className="usage-row-action" />
                   {showPin && (
                     <PinToggle

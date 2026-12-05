@@ -209,7 +209,11 @@
     opacity: 1;
   }
 
-  .usage-acct-actions[data-has-pinned="false"] {
+  /* #23729: the absolute overlay is only for a bare name end. When the row end already carries a plan chip (account
+     name line) or the merged single-account header carries the reading age, the action group is marked
+     data-actions-flow and stays in the row's flow with its room reserved; the inner pencil/pin still fade in on
+     hover, so the chip/age is never covered and nothing shifts when the pointer arrives. */
+  .usage-acct-actions[data-has-pinned="false"]:not([data-actions-flow="true"]) {
     position: absolute;
     right: 0;
     top: 50%;
@@ -222,10 +226,17 @@
     transition: opacity 150ms ease;
   }
 
-  [data-usage-table-row]:hover .usage-acct-actions[data-has-pinned="false"],
-  [data-usage-table-row]:focus-within .usage-acct-actions[data-has-pinned="false"],
-  .usage-popover-card:hover .usage-acct-actions[data-has-pinned="false"],
-  .usage-popover-card:focus-within .usage-acct-actions[data-has-pinned="false"] {
+  .usage-acct-actions[data-actions-flow="true"] {
+    position: static;
+    z-index: auto;
+    padding-left: 0;
+    background: none;
+  }
+
+  [data-usage-table-row]:hover .usage-acct-actions[data-has-pinned="false"]:not([data-actions-flow="true"]),
+  [data-usage-table-row]:focus-within .usage-acct-actions[data-has-pinned="false"]:not([data-actions-flow="true"]),
+  .usage-popover-card:hover .usage-acct-actions[data-has-pinned="false"]:not([data-actions-flow="true"]),
+  .usage-popover-card:focus-within .usage-acct-actions[data-has-pinned="false"]:not([data-actions-flow="true"]) {
     opacity: 1;
     pointer-events: auto;
   }
