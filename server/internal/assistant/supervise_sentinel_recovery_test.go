@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -383,6 +384,58 @@ func TestSentinelRecoveryRefusedResumeConvergesToEscalation(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("escalation notice count after a repeat sweep = %d, want exactly 1; notices=%v", count, f.notices())
+	}
+}
+
+// Round-5 P2 (ARK inline 4812064610): the normal (non-stopped) direct-send branch must count a persistent
+// DeviceSessionSend failure against the budget exactly like the stopped-resume branch, so the episode reaches the
+// cap and emits the one-time escalation instead of retrying forever with Pending=true and no Attempts growth.
+func TestSentinelRecoveryDirectSendFailureConvergesToEscalation(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	capOne := 1
+	setSettings(t, s, func(v *Settings) { v.SentinelRecoveryMaxNudges = &capOne })
+	// The settled target is the ordinary done/unread agent (NOT classified stoppedAgent), so the planner takes the
+	// direct DeviceSessionSend branch. The node lists the session but every send fails (e.g. a read-only /
+	// agent_stopped shape stoppedAgent does not recognize).
+	agent := sentinelTestAgents()[0]
+	f.setSessions("box", agent)
+	f.failSend = errors.New("session send refused: agent is read-only")
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep1", WorkKey: "w1", Pending: true,
+	}})
+	agents := []proto.Session{agent}
+
+	// Sweep 1: direct send fails; the failed attempt must be counted and the episode stay armed at the cap.
+	s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now())
+	ep := sentinelBudget(t, s)[todo.ID]
+	if ep.Attempts != 1 || !ep.Pending || ep.Escalated {
+		t.Fatalf("after failed direct send = %+v, want attempts 1 pending true escalated false", ep)
+	}
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("a failed send must not record a delivered nudge, got %d", len(sent))
+	}
+
+	// Sweep 2 with a freshly loaded document (production watch reloads each tick): cap reached -> escalation once.
+	doc2 := s.loadSentinelRecovery(ctx)
+	s.maybeSentinelRecoveryDoc(ctx, todo, agents, machineSessions{}, time.Now().Add(time.Second), doc2)
+	var escNotice string
+	waitFor(t, "the exhausted escalation notice after direct-send failures", func() bool {
+		for _, n := range f.notices() {
+			if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "No response requested.") {
+				escNotice = n
+				return true
+			}
+		}
+		return false
+	})
+	if !strings.Contains(escNotice, strconv.Itoa(capOne)) {
+		t.Fatalf("escalation notice should carry the attempt count %d: %q", capOne, escNotice)
+	}
+	ep = sentinelBudget(t, s)[todo.ID]
+	if !ep.Escalated || ep.Pending {
+		t.Fatalf("after cap sweep = %+v, want escalated true pending false", ep)
 	}
 }
 

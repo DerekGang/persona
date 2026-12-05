@@ -344,7 +344,19 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		}
 		if err := s.call(sendCtx, target.MachineID, DeviceSessionSend, params, nil); err != nil {
 			s.logf("sentinel recovery: task %s nudge %d failed: %v", t.ID, ep.Attempts+1, err)
-			// Leave Pending true so the next sweep retries; do not count an unsent nudge.
+			// Count a persistent direct-send failure against the budget exactly like the stopped-resume branch:
+			// otherwise Attempts stays 0, Pending stays true and the planner retries every sweep forever while the
+			// cap/escalation is unreachable after superviseJudged suppressed the ordinary stop signal (#19627 ARK R5 P2,
+			// inline 4812064610 — e.g. a read-only/agent_stopped session that stoppedAgent does not classify). The
+			// episode stays armed (Pending true); at the cap the next fresh-doc sweep emits the one-time escalation.
+			s.mutateSentinelDoc(ctx, func(d sentinelRecoveryDoc) bool {
+				cur := d[t.ID]
+				cur.Attempts++
+				cur.Pending = true
+				cur.LastAt = time.Now().UTC()
+				d[t.ID] = cur
+				return true
+			})
 			return
 		}
 	}
