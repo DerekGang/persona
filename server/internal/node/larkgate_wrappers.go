@@ -284,7 +284,9 @@ func decodedWordsContainExpansion(decodedWords []string) bool {
 
 // wordHasShellExpansion walks one parsed shell word for expansion nodes. A
 // *syntax.SglQuoted part has no expansion children: even $'…' ANSI-C quoting
-// only processes backslash escapes, never $ or backticks.
+// only processes backslash escapes, never $ or backticks. $((…)) arithmetic
+// expansion is its own *syntax.ArithmExp word part (it can read/assign shell
+// variables), so it must be detected like a parameter expansion.
 func wordHasShellExpansion(word *syntax.Word) bool {
 	found := false
 	syntax.Walk(word, func(node syntax.Node) bool {
@@ -292,7 +294,7 @@ func wordHasShellExpansion(word *syntax.Word) bool {
 			return false
 		}
 		switch node.(type) {
-		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst:
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp:
 			found = true
 			return false
 		}

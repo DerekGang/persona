@@ -594,6 +594,11 @@ func TestLarkLiteralFileOutput(t *testing.T) {
 		{"time-wrapped inline python from a variable stays blocked", batch + "\ntime python3 -c \"$CODE\"", 1},
 		{"time-wrapped braced variable stays blocked", batch + "\ntime python3 -c \"import json; ${CODE}\"", 1},
 		{"time-wrapped command substitution stays blocked", batch + "\ntime python3 -c \"$(cat /tmp/example/payload)\"", 1},
+		// ARK P2 on #23571 r2: $((…)) arithmetic expansion is a standalone ArithmExp word part.
+		{"arithmetic expansion in inline python stays blocked", batch + "\npython3 -c \"print($((1+2)))\"", 1},
+		{"time-wrapped arithmetic expansion stays blocked", batch + "\ntime python3 -c \"print($((x+1)))\"", 1},
+		// The same arithmetic text inside single quotes is literal Python-ish data to the shell.
+		{"single-quoted arithmetic text stays inert", batch + "\npython3 -c 'print($((1+2)))'", 0},
 		// The same time wrapper with single-quoted literal data stays inert.
 		{"time-wrapped single-quoted Python data stays inert", batch + "\ntime python3 -c 'print(\"cost $5 and `x`\")'", 0},
 		{"append and stderr file", bind + fetch + " >> /tmp/example/one.json 2> /tmp/example/err.log; " + fetch, 0},
