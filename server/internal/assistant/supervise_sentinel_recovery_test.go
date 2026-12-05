@@ -932,3 +932,63 @@ func TestSentinelRecoveryStorelessKeepsInMemoryBudgetAndEscalates(t *testing.T) 
 		t.Fatalf("storeless escalation count = %d, want 1", count)
 	}
 }
+
+// R10 P2 (inline 4813936924): on a storeless hub the in-memory budget read in loadSentinelRecovery used to touch
+// the sentinelMem map field without sentinelMu while an off-loop nudge worker's settlement published a new map via
+// saveSentinelRecovery — a data race under `go test -race`. The map is now published through atomic.Pointer and
+// copied on read. This test hammers concurrent sweep reads against a real blocked nudge delivery settling, and is
+// meant to be run with -race (it also passes in normal mode).
+func TestSentinelRecoveryStorelessConcurrentReadAndSettleRace(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	s.setStore(func() Store { return nil })
+
+	agent := sentinelTestAgents()[0]
+	f.setSessions("box", agent)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var hookOnce sync.Once
+	f.beforeSend = func() {
+		hookOnce.Do(func() { close(entered) })
+		<-release
+	}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-race", WorkKey: "w-race", Pending: true,
+	}})
+
+	// Dispatch one nudge; its worker blocks inside the send RPC.
+	s.maybeSentinelRecovery(ctx, todo, []proto.Session{agent}, machineSessions{}, time.Now())
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nudge delivery never entered the fake send")
+	}
+
+	// Concurrent sweep-shaped reads of the storeless budget while the worker is in flight and then settling.
+	var readers sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for j := 0; j < 200; j++ {
+				doc := s.loadSentinelRecovery(ctx)
+				_ = doc[todo.ID]
+			}
+		}()
+	}
+	// A few planner sweeps on the ready target hit the in-flight dedupe path and only read the doc.
+	for j := 0; j < 20; j++ {
+		s.maybeSentinelRecovery(ctx, todo, []proto.Session{agent}, machineSessions{}, time.Now().Add(time.Duration(j)*time.Millisecond))
+	}
+
+	close(release)
+	readers.Wait()
+	waitFor(t, "the nudge settlement", func() bool {
+		ep := sentinelBudget(t, s)[todo.ID]
+		return ep.Attempts == 1 && !ep.Pending
+	})
+	if sent := sentToAgent(f); len(sent) != 1 {
+		t.Fatalf("exactly one nudge should be delivered, got %d", len(sent))
+	}
+}

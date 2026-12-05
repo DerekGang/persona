@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/custody"
@@ -403,9 +404,11 @@ type superviseBook struct {
 	writeMu    sync.Mutex // one ledger write at a time (updateSupervision)
 	sentinelMu sync.Mutex // serializes read-modify-write of the #18675 sentinel recovery budget document
 	// sentinelMem is the process-memory fallback for the sentinel budget when the Service has no Store
-	// (storeless build). All RMW goes through mutateSentinelDoc under sentinelMu; loadSentinelRecovery returns a
-	// copy so sweep readers never race the map (#19627 ARK R9 P2).
-	sentinelMem sentinelRecoveryDoc
+	// (storeless build). The published map is treated as immutable after publication: loadSentinelRecovery
+	// copies it under the atomic pointer and mutateSentinelDoc builds a new map and publishes it via save, so a
+	// lock-free sweep read cannot race an off-loop nudge worker's settlement write under `go test -race`
+	// (#19627 ARK R10 P2, inline 4813936924). sentinelMu still serializes the load-mutate-save RMW.
+	sentinelMem atomic.Pointer[sentinelRecoveryDoc]
 	// sentinelInflight tracks tasks whose bounded nudge delivery (a stopped-agent resume can take minutes plus
 	// compaction) is running on a worker goroutine, so a later 30 s sweep does not dispatch a duplicate attempt while
 	// the first delivery is still out (#19627 ARK R6 P2). Guarded by sentinelInflightMu; sentinelWg drains the

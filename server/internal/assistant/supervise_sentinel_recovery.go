@@ -126,20 +126,22 @@ func (s *Service) loadSentinelRecovery(ctx context.Context) sentinelRecoveryDoc 
 		return doc
 	}
 	// Storeless build (no settings store, e.g. a memory-only hub): keep the budget in process memory, the same
-	// fallback failedBatches and the stalls-handled ledger use. Return a copy so a sweep reading the doc outside
-	// sentinelMu never races a mutate replacing the stored map; RMW still goes through mutateSentinelDoc's lock.
-	// Without this, noteSentinelTurn would mark the turn owned (suppressing the legacy stop signal) while every
-	// save was a no-op and the planner never saw the episode — a silent stall worse than the legacy signal
+	// fallback failedBatches and the stalls-handled ledger use. The map is published through an atomic pointer and
+	// treated as immutable after publication: this read copies it without sentinelMu, so a sweep read cannot race an
+	// off-loop nudge worker's settlement write under -race (#19627 ARK R10 P2, inline 4813936924). RMW still goes
+	// through mutateSentinelDoc's sentinelMu; the mutator edits the freshly loaded copy and save publishes it.
+	// Without this fallback, noteSentinelTurn would mark the turn owned (suppressing the legacy stop signal) while
+	// every save was a no-op and the planner never saw the episode — a silent stall worse than the legacy signal
 	// (#19627 ARK R9 P2, inline 4813780357).
 	b := &s.supervise
-	if b.sentinelMem == nil {
-		b.sentinelMem = sentinelRecoveryDoc{}
+	if p := b.sentinelMem.Load(); p != nil {
+		doc := make(sentinelRecoveryDoc, len(*p))
+		for id, ep := range *p {
+			doc[id] = ep
+		}
+		return doc
 	}
-	doc := make(sentinelRecoveryDoc, len(b.sentinelMem))
-	for id, ep := range b.sentinelMem {
-		doc[id] = ep
-	}
-	return doc
+	return sentinelRecoveryDoc{}
 }
 
 // saveSentinelRecovery writes the whole document. Callers that need read-modify-write atomicity use
@@ -153,9 +155,11 @@ func (s *Service) saveSentinelRecovery(ctx context.Context, doc sentinelRecovery
 		}
 		return
 	}
-	// Storeless fallback: retain the document in the supervise book. Production writes reach here only through
-	// mutateSentinelDoc (sentinelMu held); direct test saves are single-goroutine.
-	s.supervise.sentinelMem = doc
+	// Storeless fallback: publish the document through the atomic pointer. Production writes reach here only
+	// through mutateSentinelDoc (sentinelMu held); the published map is never mutated in place (load copies it),
+	// so concurrent lock-free reads are safe. Direct test saves are single-goroutine.
+	docCopy := doc
+	s.supervise.sentinelMem.Store(&docCopy)
 }
 
 // mutateSentinelDoc serializes a read-modify-write of the shared budget document across the judgment goroutine and the
