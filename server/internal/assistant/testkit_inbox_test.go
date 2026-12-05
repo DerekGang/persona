@@ -2395,13 +2395,15 @@ func undeliveredOf(t *testing.T, s *Service, sid string) []keptMessage {
 	return views[sid]
 }
 
-// ownerSends are the session.send calls that carried an owner's kept message, by client_msg_id.
+// ownerSends are the session.send calls that carried an owner's kept message, by client_msg_id. The system-generated
+// "task-decision:" relay key (#23303, see taskDecisionRelayIDPrefix in decision_supervisor_delivery_test.go) names a
+// send to the task worker, not an owner kept message, and is excluded.
 func ownerSends(f *fakeHub) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
 	for _, a := range f.agentSent {
-		if id, _ := a["client_msg_id"].(string); id != "" {
+		if id, _ := a["client_msg_id"].(string); id != "" && !strings.HasPrefix(id, taskDecisionRelayIDPrefix) {
 			out = append(out, id)
 		}
 	}

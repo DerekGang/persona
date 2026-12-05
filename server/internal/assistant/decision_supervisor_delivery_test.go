@@ -66,14 +66,22 @@ func stillWaiting(t *testing.T, s *Service, f *fakeHub, id string, sent int, whe
 	}
 }
 
+// taskDecisionRelayIDPrefix is the client_msg_id prefix production stamps on a
+// decision relay to the task worker (#23303, decisionSendClientMsgID). The
+// delivery tests' helpers must not mistake that system id for an owner kept
+// message id.
+const taskDecisionRelayIDPrefix = "task-decision:"
+
 // workerSends are the texts sent to Agents other than the owner's own kept messages (which carry their client_msg_id):
-// what the worker was told.
+// what the worker was told. A decision relay to the task worker also carries a client_msg_id, but the system-generated
+// "task-decision:" key (#23303) is an idempotency key for that worker send, not an owner kept message, so its text is
+// included.
 func workerSends(f *fakeHub) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
 	for _, a := range f.agentSent {
-		if id, _ := a["client_msg_id"].(string); id != "" {
+		if id, _ := a["client_msg_id"].(string); id != "" && !strings.HasPrefix(id, taskDecisionRelayIDPrefix) {
 			continue
 		}
 		text, _ := a["text"].(string)
