@@ -63,6 +63,7 @@ beforeEach(async () => {
     if (path.endsWith("/decisions") && (init as { method?: string })?.method === "POST") return { decision: { id: "d1" } };
     if (path.endsWith("/decisions")) return { decisions: [] };
     if (path.endsWith("/launchers")) return { launchers: [] };
+    if (path === "/todos/t1") return { todo };
     return {};
   });
   launched.length = 0;
@@ -149,7 +150,8 @@ describe("⌘↩ / Ctrl+↩ in the To-dos page's dialogs", () => {
   });
 
   it("records a decision from its reason", async () => {
-    await act(async () => button(t("todos.add_decision"))!.click());
+    // a to-do with none has its "+" chip (D-6), which opens the same dialog
+    await act(async () => button(t("todos.detail_add_decision"))!.click());
     await flush();
     await write(dialog()!.querySelector<HTMLInputElement>("#decision-question")!, "Which hotel?");
     await write(dialog()!.querySelector<HTMLInputElement>("#decision-choice")!, "The one by the station");

@@ -66,12 +66,13 @@ func TestSegmentSpanPastTheSourceEndIsEmptyAtTheEnd(t *testing.T) {
 }
 
 func TestSegmentProjectionRewritesReferencesWithoutMutatingSource(t *testing.T) {
-	s := Segment{ID: "second", Ordinal: 2, Offset: 100}
+	s := Segment{ID: "second", Ordinal: 2, Offset: 100, MachineID: "physical"}
 	lat, lon := 39.9, 116.3
 	view := wire.View{Fallback: "Route", Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentMap, Markers: []wire.MapMarker{{ID: "p1", Lat: &lat, Lon: &lon, Label: "A"}}}}}}}
 	it := proto.Item{ID: "tool", Seq: 2, Stored: &proto.StoredItem{MachineID: "physical", SessionID: "private", History: "source", ItemID: "tool"},
-		ToolViews: []wire.View{view},
+		ToolViews: []wire.View{view}, Image: &proto.Image{Lazy: true, Version: "first"},
 		Fold: &proto.Fold{ThroughSeq: 5, ThroughID: "last", LatestThinking: &proto.Item{ID: "thought", Seq: 3},
+			Images:    []proto.FoldImage{{ItemID: "picture", Machine: "camera", Version: "second"}},
 			ToolViews: []proto.FoldToolView{{ItemID: "res1", ToolUseID: "use1", Tool: "amap_route", View: view}}}}
 	before, _ := json.Marshal(it)
 	got, ok, err := s.Project(it, "logical-machine", "logical-chat", "logical-history")
@@ -86,6 +87,11 @@ func TestSegmentProjectionRewritesReferencesWithoutMutatingSource(t *testing.T) 
 	}
 	if len(got.Fold.ToolViews) != 1 || got.Fold.ToolViews[0].ItemID != s.ItemID("res1") || got.Fold.ToolViews[0].ToolUseID != s.ItemID("use1") {
 		t.Fatalf("fold tool views not projected: %+v", got.Fold.ToolViews)
+	}
+	if got.Image.SourceMachine != "physical" || got.Image.Version != "first" ||
+		got.Fold.Images[0].ItemID != s.ItemID("picture") || got.Fold.Images[0].SourceMachine != "physical" ||
+		got.Fold.Images[0].Machine != "camera" || got.Fold.Images[0].Version != "second" {
+		t.Fatalf("image sources not projected: %+v, %+v", got.Image, got.Fold.Images)
 	}
 	got.ToolViews[0].Fallback = "Mutated"
 	got.Fold.ToolViews[0].Tool = "mutated"
@@ -162,5 +168,75 @@ func TestSegmentProjectionRewritesTurnDurationUserItemID(t *testing.T) {
 	}
 	if gotFirst.TurnDuration.UserItemID != physicalUID {
 		t.Fatalf("ordinal-1 UserItemID = %q, want physical %q", gotFirst.TurnDuration.UserItemID, physicalUID)
+	}
+}
+
+func TestSegmentProjectionRewritesTaskNoteToolUseID(t *testing.T) {
+	seg := Segment{ID: "seg-active", Ordinal: 2, Offset: 1000}
+	exitCode := 0
+	src := proto.Item{
+		ID:   "line12#0",
+		Seq:  12,
+		Role: "system",
+		Kind: proto.KindNotice,
+		Task: &proto.TaskNote{
+			Kind:      "shell",
+			Status:    "completed",
+			Title:     "background check",
+			TaskID:    "task_1",
+			ToolUseID: "toolu_bg1",
+			ExitCode:  &exitCode,
+			Detail:    "all good",
+		},
+	}
+
+	got, ok, err := seg.Project(src, "node-box", "logical-conversation", "history-2")
+	if err != nil || !ok {
+		t.Fatalf("Project: ok=%v err=%v", ok, err)
+	}
+	wantToolUseID := seg.ItemID("toolu_bg1")
+	if got.Task == nil {
+		t.Fatal("projected item lost its Task")
+	}
+	if got.Task.ToolUseID != wantToolUseID {
+		t.Fatalf("Task.ToolUseID = %q, want projected %q", got.Task.ToolUseID, wantToolUseID)
+	}
+	if src.Task.ToolUseID != "toolu_bg1" {
+		t.Fatalf("source Task.ToolUseID mutated to %q", src.Task.ToolUseID)
+	}
+	if got.Task == src.Task {
+		t.Fatal("Project shared the Task pointer with the source item")
+	}
+	if got.Task.ExitCode == nil || *got.Task.ExitCode != 0 || got.Task.ExitCode == src.Task.ExitCode {
+		t.Fatalf("Project did not copy Task.ExitCode independently: %+v", got.Task.ExitCode)
+	}
+	if got.Task.TaskID != "task_1" || got.Task.Status != "completed" || got.Task.Title != "background check" {
+		t.Fatalf("unrelated Task fields changed: %+v", got.Task)
+	}
+
+	// Task without ToolUseID still clones the Task pointer without inventing an ID.
+	noToolSrc := proto.Item{
+		ID:   "line13#0",
+		Seq:  13,
+		Role: "system",
+		Kind: proto.KindNotice,
+		Task: &proto.TaskNote{Kind: "monitor", Status: "event", Title: "watch", TaskID: "mon_1"},
+	}
+	gotNoTool, ok, err := seg.Project(noToolSrc, "node-box", "logical-conversation", "history-2")
+	if err != nil || !ok || gotNoTool.Task == nil || gotNoTool.Task == noToolSrc.Task || gotNoTool.Task.ToolUseID != "" {
+		t.Fatalf("Project without ToolUseID: %+v (ok=%v err=%v)", gotNoTool.Task, ok, err)
+	}
+
+	// Ordinal 1 keeps physical ToolUseID while still avoiding pointer aliasing.
+	first := Segment{ID: "seg-first", Ordinal: 1}
+	gotFirst, ok, err := first.Project(src, "node-box", "conversation", "history-1")
+	if err != nil || !ok {
+		t.Fatalf("ordinal-1 Project: ok=%v err=%v", ok, err)
+	}
+	if gotFirst.Task.ToolUseID != "toolu_bg1" {
+		t.Fatalf("ordinal-1 Task.ToolUseID = %q, want physical %q", gotFirst.Task.ToolUseID, "toolu_bg1")
+	}
+	if gotFirst.Task == src.Task {
+		t.Fatal("ordinal-1 Project shared the Task pointer with the source item")
 	}
 }

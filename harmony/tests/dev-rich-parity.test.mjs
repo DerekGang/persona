@@ -1,7 +1,9 @@
+import { registerSnapshotTaskpool } from './support/session-snapshot-taskpool.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
+import { stopClientTimers, testFixture } from './support/test-resources.mjs';
 
 const stubs = new Map([
   ['dev-rich-stub:transport', `
@@ -29,6 +31,7 @@ const stubs = new Map([
   ['dev-rich-stub:client-model', 'export class ClientModel {}'],
   ['dev-rich-stub:arkts', 'export const url = { URL: { parseURL: (v) => new URL(v) } }; export const util = { generateRandomUUID: () => "uuid-1", TextEncoder: class { static create(){ return new this(); } encodeInto(v){ return new TextEncoder().encode(v); } }, TextDecoder: { create: () => ({ decodeToString: () => "" }) } };'],
   ['dev-rich-stub:client-boundary', `
+    export const hilog = { info(){}, warn(){}, error(){}, debug(){} };
     export class SshTunnel { initialize(){} stop(){} async bind(client){this.client=client;} async acquire(){return undefined;} async forget(){} }
     export class KnowledgeRecording { static async forgetProfile(){} }
     export const deviceLook = { async forgetHub(){} };
@@ -40,6 +43,10 @@ const stubs = new Map([
     export const nativeLiveView = { async initialize(){}, async receiveFleetEvent(){}, async syncFromModel(){}, async stopNow(){}, setForeground(){} };
     export class SessionWorkspace {}
     export const common = {};
+    export const bundleManager = { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 }, getBundleInfoForSelfSync: () => ({ versionCode: 1000000 }) };
+    export const preferences = { async getPreferences(){ return { getSync:()=>'', putSync(){}, async flush(){} }; } };
+    export const replyTranslationStore = { pauseAll(){}, resumeAll(){}, resetAll(){}, async loadLocalPrefs(){}, toggle(){}, retry(){}, async setDefaultReplyMode(){}, async fetchRemotePrefs(){ return { enabled:false, target:'zh-Hans', mail:true }; }, async saveRemotePrefs(){ return true; } };
+    export class ReplyTranslationOwner { constructor(scopeKey='', callDirect=async()=>({}), deviceId=async()=>'') { this.scopeKey=scopeKey; this.callDirect=callDirect; this.deviceId=deviceId; } }
     export class CredentialVault {}
     export const tr = (k) => k;
     export const Strings = { refresh(){} };
@@ -48,6 +55,15 @@ const stubs = new Map([
     export class TranscriptModel {}
     export class Pairing { static async reachable(p){ return p; } }
     export class PairingTarget {}
+    export function decodeContinuationState(){ return undefined; }
+    export async function clearWidgetSnapshot(){}
+    export function scheduleWidgetSnapshotSync(){}
+    export const conversationTopicsStore = { forgetHub(){}, invalidate(){}, reconnect(){} };
+    export function parseReplyTokenUsage(){ return undefined; }
+    export class IndexedArchiveStore { allowHub(){} hubEpoch(){return 0;} scopeFor(h,m,e=0){return JSON.stringify([h,m,e]);} isOpen(){return false;} isScopeCurrent(){return true;} async open(){} async close(){} async purgeHub(){} async clearOnDemo(){} async search(){return [];} async indexConversations(){} async indexMessages(){} async indexKnowledge(){} }
+    export class LocalAiBridge { allowHub(){} async initialize(){} async release(){} async purgeHub(){} async indexImage(){return false;} async searchImages(){return [];} async answerFromArchive(){return {query:'',answer:'',engine:'extractive_fallback',citations:[],promptBytes:0,redactionCount:0,rejectedCrossScopeCount:0,truncated:false};} getDiagnostics(){return {localChatModelSupported:false,ragSupported:false,retrievalSupported:false,visionSearchSupported:false,activeRagEngine:'extractive_fallback',indexedImageCount:0,lastError:''};} }
+    export class ConfidentialVault { probeCapability(){return {capability:'SystemCapability.Security.ConfidentialSpace',capabilitySupported:false,enclaveAppConfigured:false,assetStoreReady:false,mode:'asset_store_fallback',lastProbeError:''};} async remove(){} async redactForLocalInference(_h,t){return {redactedText:t,redactionCount:0,categories:[],mode:'asset_store_fallback',enclaveUsed:false,fallbackReason:''};} }
+    export const nativePushKit = { diagnosticsSnapshot(){return {status:'idle',registered:false,hasToken:false,maskedToken:'',tokenLength:0,tokenFingerprint:'',lastCheckedAtMs:0,messageCount:0};}, async inspectToken(){return {status:'unavailable',registered:false,hasToken:false,maskedToken:'',tokenLength:0,tokenFingerprint:'',lastCheckedAtMs:0,messageCount:0};}, getTokenForCopy(){return '';} };
   `]
 ]);
 
@@ -64,7 +80,7 @@ registerHooks({
     if (specifier === './MutationStore') return { url: 'dev-rich-stub:mutation-store', shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'dev-rich-stub:arkts', shortCircuit: true };
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['../core/BackgroundActivity', '../core/ChatForwardWire', '../core/ChatSendFeedback', '../core/ClientLocale', '../core/DictationLanguage', '../core/Domain', '../core/HubModules', '../core/Markdown', '../core/MessageContent', '../core/NextSuggestions', '../core/PhoneInterfaceStyle', '../core/RewindEdit', '../core/ScopePolicy', '../core/StorageOwnership', '../core/TranscriptCache', '../core/XiaoYiActions', './AgentAttention', './AssistantView', './ChatDraftStore', './DemoRepository', './HubRepository', './InteractionDecision', './NavigationContext', './Wire'].includes(specifier)) {
+      if (['./SessionRelations', './ClientBootstrap', './SessionArchive', '../core/SessionSnapshot', '../core/BackgroundActivity', '../core/ChatForwardWire', '../core/ChatSendFeedback', '../core/ClientLocale', '../core/DictationLanguage', '../core/Domain', '../core/HubCompat', '../core/HubModules', '../core/Markdown', '../core/MessageContent', '../core/NextSuggestions', '../core/PhoneInterfaceStyle', '../core/RewindEdit', '../core/ScopePolicy', '../core/StorageOwnership', '../core/TranscriptCache', '../core/XiaoYiActions', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', './AgentAttention', './AssistantView', './ChatDraftStore', './DemoRepository', './HubRepository', './InteractionDecision', './NavigationContext', './Wire', '../core/WorkPresentation', '../core/AgentEvents', '../core/ConversationPlan', '../core/MessageImageGallery'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
       }
@@ -96,6 +112,7 @@ registerHooks({
     return next(url, context);
   }
 });
+registerSnapshotTaskpool();
 
 const {
   buildConnectorThreadPath,
@@ -140,7 +157,9 @@ const {
 const { CHAT_EXPORT_DEFAULT_LIMIT } = await import('../entry/src/main/ets/core/ChatExport.ts');
 const { DemoRepository } = await import('../entry/src/main/ets/models/DemoRepository.ets');
 const { ClientModel } = await import('../entry/src/main/ets/models/ClientModel.ets');
+const createClient = testFixture(ClientModel, stopClientTimers);
 const { InboxWorkspace } = await import('../entry/src/main/ets/models/InboxWorkspace.ets');
+const createInboxWorkspace = testFixture(InboxWorkspace, workspace => workspace.close());
 const { SessionComposerModes } = await import('../entry/src/main/ets/models/SessionComposerModes.ets');
 const { sessionModeAvailable, sessionModeSettingsPage } = await import('../entry/src/main/ets/models/SessionModes.ets');
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
@@ -209,7 +228,7 @@ test('ConnectorThread parses pages, formats GitHub quotes & references, and merg
 
 test('InboxWorkspace connector thread enforces owns(generation, scope) across load, pagination, and reply', async () => {
   const repo = new DemoRepository();
-  const ws = new InboxWorkspace();
+  const ws = createInboxWorkspace();
   let generation = 1;
   let scope = 'demo-scope';
   const calls = [];
@@ -443,6 +462,19 @@ test('ChatExportCard builds truncated share card model and ChatExportSheet wires
   assert.ok(card.messages[1].text.includes('150 characters truncated'));
   assert.equal(card.subtitle, '2026-11-27 · Persona');
 
+  // Omit assistantSpeaker from subtitle when it duplicates the card title
+  const sameTitleCard = buildChatExportCard(
+    [{ id: '1', role: 'assistant', text: 'Hello', at: Date.UTC(2026, 10, 27, 8, 30) }],
+    { title: 'Persona', assistantSpeaker: 'Persona', includeTimestamps: true }
+  );
+  assert.equal(sameTitleCard.subtitle, '2026-11-27');
+
+  const noDateSameTitle = buildChatExportCard(
+    [{ id: '1', role: 'assistant', text: 'Hello' }],
+    { title: 'Persona', assistantSpeaker: 'Persona' }
+  );
+  assert.equal(noDateSameTitle.subtitle, '');
+
   // Verify maxMessages cap
   const many = Array.from({ length: CHAT_EXPORT_CARD_MAX_MESSAGES + 5 }, (_, idx) => ({
     id: String(idx),
@@ -467,7 +499,7 @@ test('ChatExportCard builds truncated share card model and ChatExportSheet wires
 
 test('InboxWorkspace connector thread resets busy flags on disconnect/reconnect and rejects stale (connector, thread) / sequence responses', async () => {
   const repo = new DemoRepository();
-  const ws = new InboxWorkspace();
+  const ws = createInboxWorkspace();
   let generation = 1;
   let scope = 'demo-scope';
   const gates = [];
@@ -549,7 +581,7 @@ test('InboxWorkspace connector thread resets busy flags on disconnect/reconnect 
 });
 
 test('ClientModel.refreshDemo syncs selected conversation service_tier', async () => {
-  const model = new ClientModel();
+  const model = createClient();
   model.useDemo();
   const mainRow = model.conversations.find((r) => r.id === 'demo-main');
   assert.ok(mainRow, 'demo-main conversation must exist');

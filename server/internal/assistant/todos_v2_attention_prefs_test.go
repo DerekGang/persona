@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -327,7 +329,7 @@ func TestTodosV2AttentionPrefsPendingReviewSLA(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sectionOf := func() string {
+	sectionOf := func() assistantwire.TodoListSection {
 		t.Helper()
 		list, p, err := s.todosViewed(ctx, true)
 		if err != nil {
@@ -450,7 +452,7 @@ func TestTodosV2AttentionPrefsCanWaitSLA(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sectionOf := func() string {
+	sectionOf := func() assistantwire.TodoListSection {
 		t.Helper()
 		return s.todoProjectionOf(ctx, rows, now).byID()[td.ID].Section
 	}

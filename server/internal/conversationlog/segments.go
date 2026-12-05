@@ -58,6 +58,11 @@ func (s Segment) Project(it proto.Item, machine, session, history string) (proto
 		return proto.Item{}, false, err
 	}
 	it.ID, it.Seq = s.ItemID(it.ID), seq
+	if it.Image != nil {
+		img := *it.Image
+		img.SourceMachine = s.MachineID
+		it.Image = &img
+	}
 	if s.Ordinal > 1 {
 		if it.ToolUseID != "" {
 			it.ToolUseID = s.ItemID(it.ToolUseID)
@@ -75,6 +80,17 @@ func (s Segment) Project(it proto.Item, machine, session, history string) (proto
 		turnDuration := *it.TurnDuration
 		turnDuration.UserItemID = s.ItemID(turnDuration.UserItemID)
 		it.TurnDuration = &turnDuration
+	}
+	if it.Task != nil {
+		task := *it.Task
+		if task.ToolUseID != "" {
+			task.ToolUseID = s.ItemID(task.ToolUseID)
+		}
+		if task.ExitCode != nil {
+			code := *task.ExitCode
+			task.ExitCode = &code
+		}
+		it.Task = &task
 	}
 	if it.Stored != nil {
 		copy := *it.Stored
@@ -95,6 +111,7 @@ func (s Segment) Project(it proto.Item, machine, session, history string) (proto
 		for i := range copy.Images {
 			if copy.Images[i].ItemID != "" {
 				copy.Images[i].ItemID = s.ItemID(copy.Images[i].ItemID)
+				copy.Images[i].SourceMachine = s.MachineID
 			}
 			if copy.Images[i].ToolUseID != "" {
 				copy.Images[i].ToolUseID = s.ItemID(copy.Images[i].ToolUseID)

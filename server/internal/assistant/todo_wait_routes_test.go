@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -72,7 +74,7 @@ func TestTodosRoutesEmitTypedWait(t *testing.T) {
 				On:     proto.WaitAgent,
 				Wait:   "Waiting for backend auth PR to merge",
 				Then:   "Rebase and run login tests",
-				WakeAt: &wakeAt,
+				WakeAt: wakeAt,
 				Agent:  &proto.WorkAgent{MachineID: "server", SessionID: "s_auth", Label: "Auth API Worker"},
 			},
 		})
@@ -161,7 +163,7 @@ func TestActiveBlockerWaitEmitsTypedTodoWait(t *testing.T) {
 		waits[1].WaitingOn != "Upstream CDN rollout" {
 		t.Fatalf("unexpected external blocker wait: %+v", waits[1])
 	}
-	if line := views[1].Line; line == nil || line.Key != assistantwire.TodoLineKeyParked ||
+	if line := views[1].Line; !line.HasKey(assistantwire.TodoLineKeyParked) ||
 		line.Args[assistantwire.TodoLineArgReason] != "Upstream CDN rollout" || line.Args["remaining"] != "1" {
 		t.Fatalf("external blocker did not send a target and separate count: %+v", line)
 	}

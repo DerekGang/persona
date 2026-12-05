@@ -1,21 +1,19 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -25,105 +23,11 @@ import (
 // the core's fitting of its intake page for older apps (extension.Fit), the push outbox its reminders go through, and
 // what is left without it. The module's own tests run on a fake core in its package.
 
-// needsHealthModule skips t when the build has no Health module (persona_without_health, persona_core_only).
-func needsHealthModule(t testing.TB) {
-	t.Helper()
-	if !healthhost.InBuild(moduleswitch.Set{}) {
-		t.Skip("the Health module is not in this build (persona_without_health, persona_core_only)")
-	}
-}
-
 const intakeTestID = "00000000-0000-4000-8000-000000000001"
 
-// intakeTestStore keeps intake entries in memory (the module's tests keep the same one, with the Postgres store's
-// commit ordering tested there on the real SQL).
-type intakeTestStore struct {
-	memStore
-	intakeMu sync.Mutex
-	rows     map[string]db.HealthIntakeRow
-	seq      int64
-	fail     bool
-}
-
-func (m *intakeTestStore) HealthIntakeAdd(_ context.Context, v db.HealthIntakeRow) (db.HealthIntakeRow, bool, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return v, false, errors.New("synthetic storage failure")
-	}
-	if old, ok := m.rows[v.ID]; ok {
-		return old, false, nil
-	}
-	if m.rows == nil {
-		m.rows = map[string]db.HealthIntakeRow{}
-	}
-	m.seq++
-	v.Seq, v.CreatedAt = m.seq, time.Now().UTC()
-	m.rows[v.ID] = v
-	return v, true, nil
-}
-
-func (m *intakeTestStore) HealthIntakeUndo(_ context.Context, id string) (*db.HealthIntakeRow, bool, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return nil, false, errors.New("synthetic storage failure")
-	}
-	v, ok := m.rows[id]
-	if !ok {
-		return nil, false, nil
-	}
-	changed := v.DeletedAt == nil
-	if changed {
-		m.seq++
-		now := time.Now().UTC()
-		v.DeletedAt, v.Seq = &now, m.seq
-		m.rows[id] = v
-	}
-	return &v, changed, nil
-}
-
-func (m *intakeTestStore) HealthIntakeRange(_ context.Context, from, until time.Time) ([]db.HealthIntakeRow, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return nil, errors.New("synthetic storage failure")
-	}
-	out := []db.HealthIntakeRow{}
-	for _, v := range m.rows {
-		if v.DeletedAt == nil && !v.At.Before(from) && v.At.Before(until) {
-			out = append(out, v)
-		}
-	}
-	slices.SortFunc(out, func(a, b db.HealthIntakeRow) int { return b.At.Compare(a.At) })
-	return out, nil
-}
-
-func (m *intakeTestStore) HealthIntakeChanges(_ context.Context, after int64, limit int) ([]db.HealthIntakeRow, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return nil, errors.New("synthetic storage failure")
-	}
-	out := []db.HealthIntakeRow{}
-	for _, v := range m.rows {
-		if v.Seq > after {
-			out = append(out, v)
-		}
-	}
-	slices.SortFunc(out, func(a, b db.HealthIntakeRow) int { return int(a.Seq - b.Seq) })
-	return out[:min(limit, len(out))], nil
-}
-
-var _ healthhost.IntakeStore = (*intakeTestStore)(nil)
-
-func intakeHTTP(s *Service, method, path, body, role string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, path, strings.NewReader(body))
-	r.Header.Set(RoleHeader, role)
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	return w
-}
+// archiveTestID fits the archive batch-id pattern ([A-Za-z0-9_-]{1,64}), so getArchiveBatch reaches the store check
+// instead of rejecting the query. This store keeps no archive, so the module answers 503 here, never 404.
+const archiveTestID = "archive-batch-test"
 
 func intakePageHTTP(s *Service, kind, action string, values map[string]string, state string, version int, role string) *httptest.ResponseRecorder {
 	if state == "" {
@@ -145,7 +49,8 @@ func intakePageResult(t *testing.T, w *httptest.ResponseRecorder) wire.ActionRes
 	return res
 }
 
-// healthRoutes are the module's routes, each with a request it answers when the module is loaded.
+// healthRoutes are the module's routes, each with a request it answers when the module is loaded. The archive
+// requests answer 400 or 503 here (no archive store, no batch body): the guard checks presence, not a happy path.
 var healthRouteRequests = []struct{ method, path, body string }{
 	{"GET", "/api/v1/assistant/health/items", ""},
 	{"PUT", "/api/v1/assistant/health/items", `{"items":[],"revision":0}`},
@@ -156,6 +61,13 @@ var healthRouteRequests = []struct{ method, path, body string }{
 	{"POST", "/api/v1/assistant/health/intake/ui", `{"state":"{\"kind\":\"water\",\"days\":7}"}`},
 	{"POST", "/api/v1/assistant/health/intake/import", ""},
 	{"POST", "/api/v1/assistant/health/water/reminder", `{"reminder":"r","action":"snooze"}`},
+	{"POST", "/api/v1/assistant/health/archive/batches", ""},
+	{"GET", "/api/v1/assistant/health/archive/batches/" + archiveTestID, ""},
+	{"GET", "/api/v1/assistant/health/archive/changes", ""},
+	{"GET", "/api/v1/assistant/health/archive/samples", ""},
+	{"GET", "/api/v1/assistant/health/archive/status", ""},
+	{"GET", "/api/v1/assistant/health/archive/settings", ""},
+	{"PUT", "/api/v1/assistant/health/archive/settings", ""},
 }
 
 type healthTellModuleTestStore struct {
@@ -197,7 +109,9 @@ func TestHealthFollowsItsModule(t *testing.T) {
 			}
 			for _, rq := range healthRouteRequests {
 				w := intakeHTTP(s, rq.method, rq.path, rq.body, "full")
-				listed := slices.Contains(s.Routes(), rq.method+" "+strings.ReplaceAll(rq.path, intakeTestID, "{id}"))
+				listedPattern := strings.ReplaceAll(rq.path, intakeTestID, "{id}")
+				listedPattern = strings.ReplaceAll(listedPattern, archiveTestID, "{id}")
+				listed := slices.Contains(s.Routes(), rq.method+" "+listedPattern)
 				if absent {
 					if w.Code != http.StatusNotFound {
 						t.Errorf("%s %s = %d %s with the module off, want 404", rq.method, rq.path, w.Code, w.Body)

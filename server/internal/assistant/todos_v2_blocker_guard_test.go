@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -38,6 +40,7 @@ func (m *memBlockerGuardStore) ClaimUnstartedTaskQueue(
 	since time.Time,
 	expected, replacement, decision json.RawMessage,
 	updatedAt time.Time,
+	_ *db.TodoDispatchGate,
 ) (bool, error) {
 	ready, err := m.UnstartedQueuedTodo(ctx, todoID, planID, since)
 	if err != nil || !ready {

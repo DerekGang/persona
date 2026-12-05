@@ -17,7 +17,7 @@ import (
 // fixture's task plan and the durable recovery budget document both persist across the classify → watch steps.
 func newSentinelService(t *testing.T) (*Service, *fakeHub, Todo) {
 	t.Helper()
-	st := &sentinelPlanStore{planMemStore: &planMemStore{memStore: &memStore{vals: map[string][]byte{}}, plans: map[string]db.TaskPlanRow{}}}
+	st := &sentinelPlanStore{planMemStore: &planMemStore{memStore: memStoreOf(map[string][]byte{}), plans: map[string]db.TaskPlanRow{}}}
 	return newSupervisedServiceOn(t, st)
 }
 

@@ -18,7 +18,7 @@ import re
 SCHEME = "PersonaOfflineUnitTests"
 EXCLUDED = {
     "PersonaWatch", "PersonaWatchWidgets", "PersonaShare",
-    "PersonaVision", "PersonaVisionWidgets", "PersonaVisionNotify", "PersonaVisionShare",
+    "PersonaVision", "PersonaVisionWidgets", "PersonaVisionNotify", "PersonaVisionShare", "PersonaVisionUITests",
     "PersonaUITests", "AboutVersionAccessibilityHost", "AboutVersionAccessibilityUITests",
 }
 CANONICAL_SCHEMES = {
@@ -34,6 +34,8 @@ PACKAGES = {
     "PersonaScreenKit": {"path": "Packages/PersonaScreenKit"},
     "PersonaInputKit": {"path": "Packages/PersonaInputKit"},
     "PersonaModuleAPI": {"path": "Packages/PersonaModuleAPI"},
+    "PersonaNavigationSchedules": {"path": "Packages/PersonaNavigationSchedules"},
+    "TasksKernel": {"path": "Packages/TasksKernel"},
     "MarqueeGlow": {"url": "https://github.com/szupzj18/MarqueeGlow", "exactVersion": "0.1.0"},
 }
 MODULE_CONDITIONS = "$(inherited) PERSONA_MODULE_SCREEN_SHARE PERSONA_MODULE_HEALTH PERSONA_MODULE_VOICE PERSONA_MODULE_WEEKLY_REVIEW"
@@ -85,11 +87,17 @@ DEPENDENCIES = {
         *({"package": name} for name in (
             "MarkdownUI", "BeautifulUI", "PersonaSSH", "PersonaKit", "PersonaCore",
             "MarqueeGlow", "PersonaScreenKit", "PersonaInputKit", "PersonaModuleAPI",
+            "PersonaNavigationSchedules",
         )),
+        {"package": "TasksKernel", "product": "TasksKernel"},
+        {"package": "TasksKernel", "product": "PersonalTodos"},
     ],
     "PersonaTests": [
         {"package": "PersonaWire"},
         {"package": "PersonaModuleAPI"},
+        {"package": "PersonaNavigationSchedules"},
+        {"package": "TasksKernel", "product": "TasksKernel"},
+        {"package": "TasksKernel", "product": "PersonalTodos"},
         {"target": "Persona"},
         {"sdk": "LiveCommunicationKit.framework", "weak": True},
         {"package": "PersonaCore", "product": "PersonaCoreTestSupport"},
@@ -219,7 +227,7 @@ def filtered(project, profile="full", source_root=None):
     if set(project["targets"]) - set(project["schemes"]) != {
         "PersonaTests", "PersonaWidgets", "PersonaNotify", "PersonaWatchWidgets",
         "PersonaVisionWidgets", "PersonaVisionNotify", "PersonaVisionShare", "PersonaShare", "PersonaUITests",
-        "AboutVersionAccessibilityUITests",
+        "AboutVersionAccessibilityUITests", "PersonaVisionUITests",
     }:
         raise ValueError("the canonical project targets changed; regenerate and review the offline graph")
     validate_canonical_graph(project)
