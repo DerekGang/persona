@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1159,8 +1160,10 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 	}
 	replies, sideTurnBlocked, unlinked := s.taskReplies(ctx, t)
 	// The sentinel short-circuit is gated by the #18675 recovery switch: when it is off the sentinel reply goes
-	// through the model judge and the historical unsure→sigUnjudged path, exactly as documented.
-	if c, ok := taskDoneWithoutModel(replies, sideTurnBlocked, s.sentinelRecoveryEnabled(ctx)); ok {
+	// through the model judge and the historical unsure→sigUnjudged path, exactly as documented. When every
+	// acceptance criterion already has evidence the sentinel stands down to the judge so a finished task completes.
+	criteriaMet := t.Supervision != nil && allCriteriaEvidenced(t.Supervision.Criteria)
+	if c, ok := taskDoneWithoutModel(replies, sideTurnBlocked, s.sentinelRecoveryEnabled(ctx), criteriaMet); ok {
 		if c.reasonKey == checkReasonNoReply && len(unlinked) > 0 {
 			c.reasonKey = checkReasonAgyUnlinked
 			c.Reason = i18n.T(s.lang(ctx), c.reasonKey)
@@ -1251,11 +1254,23 @@ type taskDoneInput struct {
 	RuntimeMergedPR bool
 }
 
+// allCriteriaEvidenced reports whether every acceptance criterion already has evidence (state "met"). An empty
+// criterion set is not "all met": tasks without explicit criteria keep the historical sentinel recovery behavior.
+// This mirrors placeholderEligibleTodo's stand-down guard so a sentinel placeholder on a fully-evidenced turn falls
+// through to the done judge instead of forcing another recovery episode (#19627 ARK R4 P2).
+func allCriteriaEvidenced(criteria []db.TodoCriterion) bool {
+	if len(criteria) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(criteria, func(c db.TodoCriterion) bool { return c.State != "met" })
+}
+
 // taskDoneWithoutModel is the verdict given before any model is asked: a reply from a side conversation with no
 // evidence for this task, no reply at all, or a turn the model service cut off. ok false: the model decides.
 // sentinelEnabled gates the #18675 whole-reply "No response requested." classification; when false that reply is
-// left to the model so the operator off-switch restores the legacy judgment path.
-func taskDoneWithoutModel(replies []taskDoneReply, sideTurnBlocked, sentinelEnabled bool) (c taskDoneCheck, ok bool) {
+// left to the model so the operator off-switch restores the legacy judgment path. criteriaMet (all done_when
+// criteria already evidenced) makes the sentinel stand down so the judge can complete the task.
+func taskDoneWithoutModel(replies []taskDoneReply, sideTurnBlocked, sentinelEnabled, criteriaMet bool) (c taskDoneCheck, ok bool) {
 	c = taskDoneCheck{Replies: len(replies), Signals: doneSignals(replies)}
 	if sideTurnBlocked {
 		c.Verdict, c.Reason, c.reasonKey = verdictNotDone, verdictWords[verdictNotDone], checkReasonSideTurn
@@ -1275,8 +1290,10 @@ func taskDoneWithoutModel(replies []taskDoneReply, sideTurnBlocked, sentinelEnab
 	// an interrupted tool call or an OOM cascade) is a known abnormal non-completion, not an ambiguous unsure verdict.
 	// Classify it deterministically so the bounded sentinel-recovery planner can resume the task; the persisted check
 	// stays not_done with the interrupted reason and no new wire verdict is introduced. A phrase embedded in a real
-	// answer is not a whole-reply placeholder and falls through to the judge.
-	if sentinelEnabled && len(replies) > 0 && transcript.ReplyPlaceholder(replies[len(replies)-1].Text) {
+	// answer is not a whole-reply placeholder and falls through to the judge. When every acceptance criterion already
+	// has evidence the work is complete and only the runtime emitted the placeholder as its final reply, stand down
+	// and let the done judge decide (parity with placeholderEligibleTodo's all-met guard, #19627 ARK R4 P2).
+	if sentinelEnabled && !criteriaMet && len(replies) > 0 && transcript.ReplyPlaceholder(replies[len(replies)-1].Text) {
 		c.Verdict, c.Reason, c.reasonKey = verdictNotDone, interruptedSummary, checkReasonInterrupted
 		c.sentinelTurn = true
 		return c, true

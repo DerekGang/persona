@@ -10,6 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -36,7 +37,7 @@ func TestTaskDoneWithoutModel(t *testing.T) {
 		{"phrase embedded in a real answer is not a sentinel", []taskDoneReply{doneReply("No response requested. That is what the log said: the build passed.")}, false, false, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, ok := taskDoneWithoutModel(tc.replies, tc.blocked, true)
+			c, ok := taskDoneWithoutModel(tc.replies, tc.blocked, true, false)
 			if ok != tc.ok || c.Verdict != tc.verdict || c.Reason != tc.reason || c.Replies != tc.wantReplies {
 				t.Fatalf("got %+v ok=%v, want verdict %q reason %q replies %d ok=%v", c, ok, tc.verdict, tc.reason, tc.wantReplies, tc.ok)
 			}
@@ -53,21 +54,43 @@ func TestTaskDoneWithoutModel(t *testing.T) {
 func TestTaskDoneWithoutModelSentinelGate(t *testing.T) {
 	sentinel := []taskDoneReply{doneReply("No response requested.")}
 	// Switch on (the default in production): the sentinel is decided without the model.
-	c, ok := taskDoneWithoutModel(sentinel, false, true)
+	c, ok := taskDoneWithoutModel(sentinel, false, true, false)
 	if !ok || !c.sentinelTurn || c.Verdict != verdictNotDone {
 		t.Fatalf("enabled: c=%+v ok=%v, want sentinel not_done short-circuit", c, ok)
 	}
 	// Switch off: the same reply is left to the model judge, restoring the legacy path.
-	c, ok = taskDoneWithoutModel(sentinel, false, false)
+	c, ok = taskDoneWithoutModel(sentinel, false, false, false)
 	if ok || c.sentinelTurn {
 		t.Fatalf("disabled: c=%+v ok=%v, want the sentinel to fall through to the model", c, ok)
 	}
+	// All acceptance criteria already have evidence (#19627 ARK R4 P2): the agent finished the work and only the
+	// runtime emitted the empty placeholder as its final reply. The sentinel must NOT force not_done; the turn falls
+	// through to the done judge so a fully-evidenced task can complete (parity with placeholderEligibleTodo).
+	c, ok = taskDoneWithoutModel(sentinel, false, true, true)
+	if ok || c.sentinelTurn {
+		t.Fatalf("all-criteria-met: c=%+v ok=%v, want the sentinel to stand down and let the judge decide", c, ok)
+	}
 	// The unrelated deterministic branches still fire regardless of the sentinel gate.
-	if _, ok := taskDoneWithoutModel(nil, false, false); !ok {
+	if _, ok := taskDoneWithoutModel(nil, false, false, false); !ok {
 		t.Fatal("no-reply branch must still short-circuit with the sentinel gate off")
 	}
-	if _, ok := taskDoneWithoutModel([]taskDoneReply{doneReply("API Error: 529")}, false, false); !ok {
+	if _, ok := taskDoneWithoutModel([]taskDoneReply{doneReply("API Error: 529")}, false, false, false); !ok {
 		t.Fatal("cutoff branch must still short-circuit with the sentinel gate off")
+	}
+}
+
+func TestAllCriteriaEvidenced(t *testing.T) {
+	if allCriteriaEvidenced(nil) {
+		t.Fatal("no criteria must not count as all evidenced")
+	}
+	if allCriteriaEvidenced([]db.TodoCriterion{{State: "met"}, {State: "met"}}) != true {
+		t.Fatal("all met -> true")
+	}
+	if allCriteriaEvidenced([]db.TodoCriterion{{State: "met"}, {State: "not_met"}}) {
+		t.Fatal("one not_met -> false")
+	}
+	if allCriteriaEvidenced([]db.TodoCriterion{{State: "pending"}}) {
+		t.Fatal("pending -> false")
 	}
 }
 
