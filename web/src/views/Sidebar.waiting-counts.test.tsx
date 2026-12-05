@@ -126,13 +126,16 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     await flush();
 
     const title = host.querySelector<HTMLButtonElement>(`${row} [data-needs-title]`)!;
-    const open = host.querySelector<HTMLButtonElement>(`${row} [data-needs-open-entry]`)!;
     expect(title.textContent).toBe("后台督办");
-    for (const button of [title, open]) {
-      history.replaceState(null, "", "/persona/main");
-      act(() => button.click());
-      expect(location.pathname).toBe("/persona/bg-sup");
-    }
+    // #23351 settled the row's navigation contract: an opened standalone Agent row has exactly
+    // one way to the Agent — its title. The trailing Open entry (`data-needs-open-entry`) is
+    // rendered for task rows only (see the 0/1 rule pinned in AssistantActionBar.test.tsx), so
+    // assert its absence here: a stray second link would fail this test instead of being
+    // silently clicked.
+    expect(host.querySelectorAll(`${row} [data-needs-open-entry]`)).toHaveLength(0);
+    history.replaceState(null, "", "/persona/main");
+    await act(async () => title.click());
+    expect(location.pathname).toBe("/persona/bg-sup");
 
     const card = host.querySelector<HTMLElement>(`${row} [data-card="${approval.id}"]`)!;
     expect(card.textContent).toContain("ATS");
