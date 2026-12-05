@@ -113,16 +113,31 @@ func sentinelRecoveryCap(cfg Settings) int {
 // loadSentinelRecovery reads the budget document. A missing/unreadable document is an empty map (recovery is best
 // effort; a read failure must not block supervision).
 func (s *Service) loadSentinelRecovery(ctx context.Context) sentinelRecoveryDoc {
-	doc := sentinelRecoveryDoc{}
 	if st := s.store(); st != nil {
+		doc := sentinelRecoveryDoc{}
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if _, err := st.Setting(cctx, sentinelRecoveryKey, &doc); err != nil {
 			s.logf("sentinel recovery: load budget: %v", err)
 		}
+		if doc == nil {
+			doc = sentinelRecoveryDoc{}
+		}
+		return doc
 	}
-	if doc == nil {
-		doc = sentinelRecoveryDoc{}
+	// Storeless build (no settings store, e.g. a memory-only hub): keep the budget in process memory, the same
+	// fallback failedBatches and the stalls-handled ledger use. Return a copy so a sweep reading the doc outside
+	// sentinelMu never races a mutate replacing the stored map; RMW still goes through mutateSentinelDoc's lock.
+	// Without this, noteSentinelTurn would mark the turn owned (suppressing the legacy stop signal) while every
+	// save was a no-op and the planner never saw the episode — a silent stall worse than the legacy signal
+	// (#19627 ARK R9 P2, inline 4813780357).
+	b := &s.supervise
+	if b.sentinelMem == nil {
+		b.sentinelMem = sentinelRecoveryDoc{}
+	}
+	doc := make(sentinelRecoveryDoc, len(b.sentinelMem))
+	for id, ep := range b.sentinelMem {
+		doc[id] = ep
 	}
 	return doc
 }
@@ -136,7 +151,11 @@ func (s *Service) saveSentinelRecovery(ctx context.Context, doc sentinelRecovery
 		if err := st.PutSetting(cctx, sentinelRecoveryKey, doc); err != nil {
 			s.logf("sentinel recovery: save budget: %v", err)
 		}
+		return
 	}
+	// Storeless fallback: retain the document in the supervise book. Production writes reach here only through
+	// mutateSentinelDoc (sentinelMu held); direct test saves are single-goroutine.
+	s.supervise.sentinelMem = doc
 }
 
 // mutateSentinelDoc serializes a read-modify-write of the shared budget document across the judgment goroutine and the
@@ -288,6 +307,15 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 	// explicitly below.
 	target, ready := sentinelReadyTarget(t, agents, lists)
 	if !ready {
+		// While a previous sweep's nudge delivery is still in flight (a stopped-agent resume can take minutes plus
+		// compaction), do not advance the outage bound: the node's session list may be failing across the ~2-minute
+		// bound window while that healthy-but-slow resume is still running, and firing the one-time escalation then
+		// would wake the owner for a false outage (#19627 ARK R9 P2, inline 4813780363). The in-flight worker's
+		// settlement advances Attempts and clears/re-arms the episode; the not-ready streak resumes counting after
+		// the delivery settles if the target is still unreadable.
+		if s.sentinelNudgeInFlight(t.ID) {
+			return
+		}
 		// Only the unreadable/unreachable class advances the outage bound: a machine whose session list errors or
 		// reports no live sessions cannot be nudged at all, and the generic watchdogs also hold on it, so without this
 		// count Attempts never grows and the cap escalation is unreachable for the OOM/outage case this feature targets
@@ -418,6 +446,16 @@ type sentinelNudgeDelivery struct {
 	stopped    bool
 }
 
+// sentinelNudgeInFlight reports whether a nudge delivery worker for the task is currently running. The planner uses
+// it to hold the not-ready outage bound while a slow stopped-agent resume is still in flight (#19627 ARK R9 P2).
+func (s *Service) sentinelNudgeInFlight(todoID string) bool {
+	b := &s.supervise
+	b.sentinelInflightMu.Lock()
+	defer b.sentinelInflightMu.Unlock()
+	_, busy := b.sentinelInflight[todoID]
+	return busy
+}
+
 // dispatchSentinelNudge starts one nudge delivery off the supervision loop unless a delivery for the same task is
 // already in flight. The in-flight set is process-local: a hub restart loses it, and the durable Pending episode
 // re-arms the nudge on the next sweep (the attempt count is only advanced when a delivery settles).
@@ -486,7 +524,7 @@ func (s *Service) deliverSentinelNudge(ctx context.Context, t Todo, d sentinelNu
 		// path (resumeAllowed + session.start + send), the same path a rework uses; if supervisor resume is not allowed
 		// the error is recorded and the episode stays armed for the cap/escalation path rather than spinning on a dead
 		// send. resumeAndSend derives its own 5m (15m with compaction) timeout from the detached context.
-		if _, err := s.resumeStoppedTaskAgent(ctx, t, d.target, d.prompt); err != nil {
+		if _, err := s.resumeStoppedTaskAgent(ctx, t, d.target, d.prompt, d.msgID); err != nil {
 			s.logf("sentinel recovery: task %s resume nudge %d refused/failed: %v", t.ID, d.attempt, err)
 			settle(false)
 			return

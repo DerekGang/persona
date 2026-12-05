@@ -402,6 +402,10 @@ type superviseBook struct {
 	mu         sync.Mutex
 	writeMu    sync.Mutex // one ledger write at a time (updateSupervision)
 	sentinelMu sync.Mutex // serializes read-modify-write of the #18675 sentinel recovery budget document
+	// sentinelMem is the process-memory fallback for the sentinel budget when the Service has no Store
+	// (storeless build). All RMW goes through mutateSentinelDoc under sentinelMu; loadSentinelRecovery returns a
+	// copy so sweep readers never race the map (#19627 ARK R9 P2).
+	sentinelMem sentinelRecoveryDoc
 	// sentinelInflight tracks tasks whose bounded nudge delivery (a stopped-agent resume can take minutes plus
 	// compaction) is running on a worker goroutine, so a later 30 s sweep does not dispatch a duplicate attempt while
 	// the first delivery is still out (#19627 ARK R6 P2). Guarded by sentinelInflightMu; sentinelWg drains the

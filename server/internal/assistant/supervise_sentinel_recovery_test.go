@@ -807,3 +807,128 @@ func TestSentinelRecoveryNotReadyCountResetsWhenTargetBecomesReady(t *testing.T)
 		t.Fatalf("NotReady should reset on a ready sweep, got %d", ep.NotReady)
 	}
 }
+
+// R9 P2 (inline 4813780361): the stopped-agent resume path must thread the stable sentinel client_msg_id into
+// session.start, exactly like the direct-send branch and resumeStoppedPlaceholderTarget, so an in-doubt start that
+// actually resumed the agent cannot be retried without the node-side idempotency key.
+func TestSentinelRecoveryStoppedResumeThreadsStableClientMsgID(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	stopped := proto.Session{
+		SessionID: "s1", MachineID: "box", Agent: "claude",
+		Status: proto.StatusInterrupted, State: proto.StateUnknown,
+		Capabilities: &proto.SessionCapabilities{Read: true, Terminal: true, Send: false, StopCause: proto.StopRestart},
+	}
+	f.setSessions("box", stopped)
+	f.answerNode(DeviceSessionStart, func(_ string, raw json.RawMessage) (any, error) {
+		return map[string]any{"session": proto.Session{SessionID: "s1", MachineID: "box", Status: proto.StatusWorking}}, nil
+	})
+	const episodeKey = "ep-msgid"
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: episodeKey, WorkKey: "w-msgid", Pending: true,
+	}})
+
+	s.maybeSentinelRecovery(ctx, todo, []proto.Session{stopped}, machineSessions{}, time.Now())
+
+	wantMsgID := sentinelRecoveryMsgID(todo.ID, episodeKey, 1)
+	var startParams map[string]any
+	waitFor(t, "the stopped resume session.start with the stable msg id", func() bool {
+		for _, p := range startCalls(f) {
+			if p["client_msg_id"] == wantMsgID {
+				startParams = p
+				return true
+			}
+		}
+		return false
+	})
+	if startParams["resume_session_id"] != "s1" {
+		t.Fatalf("resume start params = %+v, want resume_session_id s1", startParams)
+	}
+	waitFor(t, "the stopped-resume successful accounting", func() bool {
+		ep := sentinelBudget(t, s)[todo.ID]
+		return ep.Attempts == 1 && !ep.Pending && ep.LastMsgID == wantMsgID
+	})
+}
+
+// R9 P2 (inline 4813780363): while a previous nudge delivery is still in flight (a stopped resume can take
+// minutes), the not-ready outage bound must not advance: the session list may fail across the bound window while the
+// healthy slow resume is still running, and a premature escalation would wake the owner for a false outage.
+func TestSentinelRecoveryNotReadyCountHeldWhileNudgeInFlight(t *testing.T) {
+	withSentinelGap(t, 0)
+	withSentinelNotReadyBound(t, 2)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	listsOffline := machineSessions{"box": {err: errors.New("session list unavailable: node offline")}}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-inflight", WorkKey: "w-inflight", Pending: true,
+	}})
+	// Simulate the marker held by a long-running delivery worker.
+	b := &s.supervise
+	b.sentinelInflightMu.Lock()
+	if b.sentinelInflight == nil {
+		b.sentinelInflight = map[string]struct{}{}
+	}
+	b.sentinelInflight[todo.ID] = struct{}{}
+	b.sentinelInflightMu.Unlock()
+	t.Cleanup(func() {
+		b.sentinelInflightMu.Lock()
+		delete(b.sentinelInflight, todo.ID)
+		b.sentinelInflightMu.Unlock()
+	})
+
+	for sweep := 1; sweep <= 5; sweep++ {
+		s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), listsOffline, time.Now().Add(time.Duration(sweep)*time.Second))
+	}
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("no nudge should be dispatched while the marker is held externally: %v", sent)
+	}
+	if count := countSentinelEscalationNotices(f); count != 0 {
+		t.Fatalf("in-flight delivery must hold the outage bound, got %d escalations: %v", count, f.notices())
+	}
+	ep := sentinelBudget(t, s)[todo.ID]
+	if ep.NotReady != 0 || ep.Escalated {
+		t.Fatalf("NotReady must not advance while a delivery is in flight: %+v", ep)
+	}
+}
+
+// R9 P2 (inline 4813780357): on a storeless hub (Service with no Store), the sentinel budget must keep an
+// in-memory document instead of no-op saves while noteSentinelTurn still claims the turn (which suppresses the
+// legacy stop signal). The armed episode must remain visible to the planner and reach the outage escalation.
+func TestSentinelRecoveryStorelessKeepsInMemoryBudgetAndEscalates(t *testing.T) {
+	withSentinelGap(t, 0)
+	withSentinelNotReadyBound(t, 2)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	// Install a nil store accessor: load/save take the process-memory fallback.
+	s.setStore(func() Store { return nil })
+
+	work := time.Now()
+	if !s.noteSentinelTurn(ctx, todo, work) {
+		t.Fatal("noteSentinelTurn should own the sentinel turn even on a storeless hub")
+	}
+	ep := sentinelBudget(t, s)[todo.ID]
+	if ep.EpisodeKey == "" || !ep.Pending {
+		t.Fatalf("storeless budget did not retain the armed episode in memory: %+v", ep)
+	}
+
+	listsOffline := machineSessions{"box": {err: errors.New("node offline")}}
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), listsOffline, work.Add(time.Second))
+	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), listsOffline, work.Add(2*time.Second))
+
+	waitFor(t, "the storeless unreadable-worker escalation", func() bool {
+		for _, n := range f.notices() {
+			if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "could not be read or reached") {
+				return true
+			}
+		}
+		return false
+	})
+	got := sentinelBudget(t, s)[todo.ID]
+	if !got.Escalated || got.Pending {
+		t.Fatalf("storeless episode should converge to escalation in memory: %+v", got)
+	}
+	if count := countSentinelEscalationNotices(f); count != 1 {
+		t.Fatalf("storeless escalation count = %d, want 1", count)
+	}
+}
