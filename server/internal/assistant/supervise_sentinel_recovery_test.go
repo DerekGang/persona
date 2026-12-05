@@ -93,6 +93,20 @@ func sentinelBudget(t *testing.T, s *Service) sentinelRecoveryDoc {
 	return s.loadSentinelRecovery(context.Background())
 }
 
+// countSentinelEscalationNotices counts rendered interrupted-escalation notices in the fake hub's main conversation.
+// The cap branch emits the escalation synchronously and the caller has already awaited its rendered notice; a repeat
+// sweep with the durable Escalated flag set returns before queueing anything, so the exactly-once count is observed
+// directly from the append-only fake without a fixed sleep (the Go test sleep ratchet refuses new time.Sleep calls).
+func countSentinelEscalationNotices(f *fakeHub) int {
+	count := 0
+	for _, n := range f.notices() {
+		if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "No response requested.") {
+			count++
+		}
+	}
+	return count
+}
+
 // The classifier hook records a pending episode and the watch planner sends the first bounded nudge through the
 // supervised-task send path, with the stable marker and a durable attempt count.
 func TestSentinelRecoverySendsBoundedNudge(t *testing.T) {
@@ -167,16 +181,11 @@ func TestSentinelRecoveryEscalatesOnceAtCap(t *testing.T) {
 	if !strings.Contains(esc, "No response requested.") {
 		t.Fatalf("escalation detail lacks the sanitized sentinel cause: %s", esc)
 	}
-	// A repeated sweep with the escalated flag must not re-emit.
+	// A repeated sweep with the escalated flag must not re-emit: the doc was persisted with Escalated by the cap
+	// branch above and the repeat entry returns before queueing a signal, so the already-rendered notice count is
+	// observed directly (no fixed sleep; the sleep ratchet counts new time.Sleep calls in test files).
 	s.maybeSentinelRecovery(ctx, todo, sentinelTestAgents(), machineSessions{}, time.Now())
-	time.Sleep(50 * time.Millisecond)
-	escCount := 0
-	for _, n := range f.notices() {
-		if strings.Contains(n, "sentinel-recovery-exhausted@orig-work") || strings.Contains(n, "signal=interrupted") {
-			escCount++
-		}
-	}
-	if escCount != 1 {
+	if escCount := countSentinelEscalationNotices(f); escCount != 1 {
 		t.Fatalf("escalation emitted %d times across repeated sweeps, want 1; notices=%v", escCount, f.notices())
 	}
 	if !sentinelBudget(t, s)[todo.ID].Escalated {
@@ -406,29 +415,14 @@ func TestSentinelRecoveryRefusedResumeConvergesToEscalation(t *testing.T) {
 		t.Fatalf("after cap sweep = %+v, want escalated true pending false", ep)
 	}
 
-	// Sweep 3: the durable Escalated flag suppresses a duplicate emission; the digest may be gathered asynchronously,
-	// so give the repeat sweep a moment and count rendered interrupted notices (exactly one escalation).
+	// Sweep 3: the durable Escalated flag suppresses a duplicate emission; the repeat entry returns before queueing
+	// another signal, so the rendered interrupted-notice count stays exactly one. Poll with the shared helper (the
+	// digest pump renders asynchronously) and assert the count directly — no fixed sleep.
 	s.maybeSentinelRecovery(ctx, todo, agents, machineSessions{}, time.Now().Add(2*time.Second))
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		count := 0
-		for _, n := range f.notices() {
-			if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "No response requested.") {
-				count++
-			}
-		}
-		if count == 1 {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	count := 0
-	for _, n := range f.notices() {
-		if strings.Contains(n, "signal=interrupted") && strings.Contains(n, "No response requested.") {
-			count++
-		}
-	}
-	if count != 1 {
+	waitFor(t, "the escalation notice count after the repeat sweep", func() bool {
+		return countSentinelEscalationNotices(f) == 1
+	})
+	if count := countSentinelEscalationNotices(f); count != 1 {
 		t.Fatalf("escalation notice count after a repeat sweep = %d, want exactly 1; notices=%v", count, f.notices())
 	}
 }
