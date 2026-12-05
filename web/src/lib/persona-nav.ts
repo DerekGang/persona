@@ -109,6 +109,6 @@ export function routeAfterSwitch(route: Route): Route | null {
  * Settings' editors, which pick their own target; the rest are no assistant's (the health space, Messages, the terminals).
  */
 export function reopensOnSwitch(route: Route): boolean {
-  return route.name === "history" || route.name === "profile" || route.name === "routines" || route.name === "notifications" || route.name === "kb"
+  return route.name === "history" || route.name === "profile" || route.name === "routines" || route.name === "kb"
     || (route.name === "extension" && !moduleExtensionAt(route.extension));
 }

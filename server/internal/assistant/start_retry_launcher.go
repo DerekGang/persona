@@ -125,8 +125,8 @@ func modelRouteFailure(err error) bool {
 // launcherAlternatives are the launchers other than t's (and except) that t may start with on m:
 // ordered agy first, then Claude family (plain claude first when m has Claude Code), then other
 // non-Codex launchers, with Codex only as a last-resort fallback (or kept last for runbook/ops
-// tasks). Read-only tasks only receive read-only-capable launchers. Unusable launchers and managed
-// launchers when personad is missing in the terminal are excluded.
+// tasks). Read-only tasks only receive read-only-capable launchers. Unusable launchers, an agy whose default model is
+// out of quota (agyDefaultModelExhausted) and managed launchers when personad is missing in the terminal are excluded.
 func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask, except ...string) []string {
 	failed := s.ranLauncher(ctx, t)
 	list, known := s.launchersHere(withUnhidden(ctx, failed), m.ID)
@@ -140,7 +140,7 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 	tierDesc := ""
 	if strings.TrimSpace(t.Tier) != "" {
 		if p, _, err := s.activeModelProfile(ctx); err == nil && p != nil {
-			if own, ok := p.lookupTier(t.Tier); ok {
+			if own, ok := p.LookupTier(t.Tier); ok {
 				tierDesc = p.Tiers[own].Description
 			}
 		}
@@ -163,6 +163,9 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 		if _, bad := s.launcherUnusable(ctx, m.ID, name); bad {
 			return
 		}
+		if s.agyDefaultModelExhausted(ctx, m.ID, name, agent) { // the start has no model: agy's default would fail again
+			return
+		}
 		seen[name] = true
 		candidates = append(candidates, altCandidate{name: name, agent: agent, source: source})
 	}
@@ -170,7 +173,7 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 		add("claude", "claude", "", false)
 	}
 	for _, l := range configured {
-		if startableLauncher(l.Launcher) {
+		if startableLauncher(l.Launcher) && !l.RemoteAgent { // agy on remote agents runs only when someone picks it
 			add(l.Name, l.AgentType, l.Source, compat.Source(l.Source) == "persona")
 		}
 	}

@@ -492,6 +492,9 @@ struct PendingBubble: View {
 
     var msg: PendingMessage
     var sendPhase: ChatSendFeedback.Phase? = nil
+    /// Standalone first-message views animate insertion; rows inside the flipped chat `LazyVStack` omit row-level
+    /// insertion transitions so SwiftUI does not destabilize adjacent lazy row layout during scrolling.
+    var animatesTransition = true
     var retry: () -> Void
     var discard: () -> Void
     @State private var showSendingClock = false
@@ -606,7 +609,7 @@ struct PendingBubble: View {
         // The bar's last item on one only on this phone (#4626): what its mark's menu says, doing the same.
         .messageActionBar(id: msg.id.uuidString, text: shown, isUser: true, date: msg.createdAt, pending: true,
                           delete: .of(msg, run: discard))
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(animatesTransition ? .move(edge: .bottom).combined(with: .opacity) : .identity)
         .task(id: SendingClockTaskKey(id: msg.id, active: shouldRevealClock)) {
             showSendingClock = false
             guard shouldRevealClock else { return }
@@ -626,6 +629,9 @@ struct UndeliveredBubble: View {
     var message: UndeliveredMessage
     var canManage: Bool
     var retryDisabled = false
+    /// Rows inside the flipped chat `LazyVStack` omit row-level transitions so SwiftUI does not destabilize adjacent
+    /// lazy row layout during scrolling.
+    var animatesTransition = true
     var retry: () -> Void
     var discard: () -> Void
     @State private var confirmingDelete = false
@@ -665,6 +671,9 @@ struct UndeliveredBubble: View {
                     Group {
                         if message.gaveUp {
                             ThemedIcon(Theme.Icon.errorFilled).font(Theme.Font.body).foregroundStyle(Theme.danger)
+                        } else if message.isQueued {
+                            ThemedIcon(Theme.Icon.time).font(Theme.Font.caption).foregroundStyle(.secondary)
+                                .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
                         } else {
                             ThemedIcon(Theme.Icon.time).font(Theme.Font.caption).foregroundStyle(Theme.cautionText)
                                 .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
@@ -676,6 +685,7 @@ struct UndeliveredBubble: View {
                 }
                 .disabled(!canManage)
                 .accessibilityLabel(heldStatus != nil || message.deleteOnly == true ? Text(verbatim: heldStatus ?? reason) :
+                    message.isQueued ? Text(verbatim: message.error?.isEmpty == false ? message.error! : String(localized: "Queued — will send when the current work finishes")) :
                     message.gaveUp ? Text("Not delivered. Retry or delete.") : Text("Not delivered yet. It will be sent automatically."))
                 // The menu's items as actions too (VoiceOver's Actions rotor, the Runtime CLI), as on PendingBubble.
                 .accessibilityActions {
@@ -690,6 +700,9 @@ struct UndeliveredBubble: View {
                     Text(verbatim: heldStatus).foregroundStyle(message.gaveUp ? Theme.danger : Theme.cautionText)
                 } else if message.deleteOnly == true {
                     Text(verbatim: reason).foregroundStyle(Theme.danger)
+                } else if message.isQueued {
+                    Text(verbatim: message.error?.isEmpty == false ? message.error! : String(localized: "Queued — will send when the current work finishes"))
+                        .foregroundStyle(.secondary)
                 } else if message.gaveUp {
                     Text("Not delivered: \(reason)").foregroundStyle(Theme.danger)
                 } else {
@@ -710,7 +723,7 @@ struct UndeliveredBubble: View {
             Button("Delete", role: .destructive, action: discard)
             Button("Cancel", role: .cancel) {}
         }
-        .transition(.opacity)
+        .transition(animatesTransition ? .opacity : .identity)
     }
 }
 
@@ -854,8 +867,9 @@ struct AssistantText: View, Equatable {
     /// The answer's words, in their box when there is one (also what a long press lifts).
     private func answer(_ d: AssistantRowText) -> some View {
         let key = RowMemo.key(memoScope, item.id)
+        let translation = ReplyTranslations.shared.row(key)
         // Its translation in its place, or under its blocks, while one shows (#20662).
-        return ReplyTranslationSwitch(row: ReplyTranslations.shared.row(key), text: item.text ?? "") { entry in
+        return ReplyTranslationSwitch(row: translation, text: item.text ?? "") { entry in
             ReplyTranslationWords(entry: entry, itemID: item.id, memoKey: key)
         } original: {
             AssistantRichMarkdown(text: item.text ?? "", itemID: item.id, memo: d, memoKey: key)
@@ -865,7 +879,7 @@ struct AssistantText: View, Equatable {
             .markdownTheme(.persona)
             .readingContent()
             .environment(\.replyKey, RowMemo.key(memoScope, item.id)) // its quotes' folds, the lifted copy's too
-            .selectableInLift(item.text ?? "", as: .reply(quiet: quiet)) // #603
+            .selectableInLift(item.text ?? "", as: .reply(quiet: quiet), translation: translation) // #603; what shows, #21598
             .frame(maxWidth: .infinity, alignment: .leading)
             .chatBoxed(Theme.ChatBox.persona, on: boxed)
     }

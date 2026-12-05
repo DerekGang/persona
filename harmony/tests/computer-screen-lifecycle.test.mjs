@@ -159,6 +159,22 @@ function rawUpdate() {
   return new Uint8Array([0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 6, 0]);
 }
 
+test('a scoped session desktop uses the matching owner-local machine throughout the stream', async () => {
+  const { screen, parent, row } = screenFixture(new TestStream());
+  parent.profile.id = row.group = 'sample-hub';
+  const machine = parent.machines[0];
+  machine.manager = '';
+  const foreign = ResourceRow.from(machine.data(), 'machine'); foreign.group = 'other-hub';
+  parent.machines = [foreign, machine];
+  const opening = screen.open(parent, row);
+  try {
+    await waitFor(() => screen.socketReady);
+    assert.equal(screen.isCurrent(screen.attempt), true);
+    parent.machines = [foreign];
+    assert.equal(screen.isCurrent(screen.attempt), false);
+  } finally { screen.close(); await opening; }
+});
+
 test('a port-stream failure while connect is pending invalidates the attempt before RFB can start', async () => {
   const stream = new TestStream();
   stream.failBeforeConnectResolves = true;
@@ -496,14 +512,17 @@ function componentMethod(source, name) {
 }
 const pageMethod = name => componentMethod(pageSource, name);
 test('stalled WebSocket writes replace waiting mouse motion while preserving every button and keyboard transition', async () => {
+  const { TransportBackpressureQueue } = await import('../entry/src/main/ets/core/TransportBackpressure.ts');
+  const { xorMaskInPlaceFallback } = await import('../entry/src/main/ets/core/ScreenVideoNativeContract.ts');
   const src = readFileSync(new URL('../entry/src/main/ets/platform/HubTransport.ets', import.meta.url), 'utf8');
   const methods = ['sendBinary', 'enqueueFrame', 'outgoingLimit'].map(name => componentMethod(src, name));
   const crypto = { createRandom: () => ({ generateRandom: async () => ({ data: new Uint8Array(4) }) }) };
-  const Transport = new Function('cryptoFramework', 'MAX_FRAME_BYTES', 'toArrayBuffer', 'concatArrays',
+  const NativeScreenVideo = { fastXorMask: (buf, mask) => xorMaskInPlaceFallback(buf, mask) };
+  const Transport = new Function('cryptoFramework', 'MAX_FRAME_BYTES', 'toArrayBuffer', 'concatArrays', 'NativeScreenVideo',
     'return ' + stripTypeScriptTypes('class Transport {' + methods.join('\n') + '}'))(
-    crypto, 1024 * 1024, array => Uint8Array.from(array).buffer, arrays => Buffer.concat(arrays));
+    crypto, 1024 * 1024, array => Uint8Array.from(array).buffer, arrays => Buffer.concat(arrays), NativeScreenVideo);
   const tx = new Transport(), gate = deferred(), written = [];
-  tx.sendQueue = gate.promise; tx.upgraded = true; tx.queuedFrames = 0; tx.queuedBytes = 0; tx.generation = 1;
+  tx.sendQueue = gate.promise; tx.upgraded = true; tx.backpressure = new TransportBackpressureQueue(); tx.queuedEntries = new Map(); tx.generation = 1;
   tx.tlsSocket = { send: async bytes => written.push([...new Uint8Array(bytes).subarray(6)]) };
   tx.withTimeout = promise => promise;
   const pointer = (x, button) => new Uint8Array([5, button, 0, x, 0, 3]).buffer;
@@ -512,7 +531,7 @@ test('stalled WebSocket writes replace waiting mouse motion while preserving eve
   tx.sendBinary(new Uint8Array([4, 1, 0, 0, 0, 0, 0, 65]).buffer);
   tx.sendBinary(pointer(91, 1), true); tx.sendBinary(pointer(92, 1), true);
   tx.sendBinary(pointer(93, 0));
-  assert.equal(tx.queuedFrames, 5);
+  assert.equal(tx.backpressure.queuedFrames, 5);
   gate.resolve(); await tx.sendQueue;
   assert.deepEqual(written.map(packet => [packet[0], packet[1], packet[3]]),
     [[5, 1, 5], [5, 1, 90], [4, 1, 0], [5, 1, 92], [5, 0, 93]]);

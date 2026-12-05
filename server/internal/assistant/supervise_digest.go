@@ -119,7 +119,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 				// One just started, or whose machine has not listed yet, is there: its message queues (backgroundThere).
 				gone[to] = !s.backgroundThere(ctx, here, to)
 			} else {
-				c, ok := s.session(ctx, here.MachineID, to)
+				c, ok := s.session(ctx, s.directionMachine(ctx, here, to), to)
 				gone[to] = !ok || !c.Assistant
 			}
 		}
@@ -464,6 +464,11 @@ func (s *Service) dispatcherOf(id string, there func(string) bool) string {
 // supervisor) as one supervision message; now is when sendDigest marked it as the last message and prev the last
 // message before. True when it went in or was queued.
 func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, list []superviseSignal, web string, now, prev time.Time) bool {
+	// Retrying or replacing a signal must not only observe the recipient's queue as a blocker. Advance existing
+	// input at an idle boundary even if this digest returns early for revalidation, without waiting on the sweep.
+	if s.queuedFor(to) > 0 {
+		s.drainIfIdle(ctx, here.MachineID, to)
+	}
 	b := &s.supervise
 	list = s.gateFailedStartBatches(ctx, to, list, now, prev)
 	if len(list) == 0 {
@@ -506,7 +511,8 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			kept[i].OriginOnly = true // persist the route's lack of acceptance authority with the signal itself
 		}
 	}
-	if slices.ContainsFunc(kept, supervisionSignalNeedsRevalidation) && s.digestDirectBlocked(ctx, here.MachineID, to, kept, now) {
+	toMachine := s.directionMachine(ctx, here, to)
+	if slices.ContainsFunc(kept, supervisionSignalNeedsRevalidation) && s.digestDirectBlocked(ctx, toMachine, to, kept, now) {
 		var queueableEntries []prompts.SuperviseEntry
 		var queueable, reval []superviseSignal
 		replyTodos := map[string]bool{}
@@ -548,6 +554,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	if len(entries) == 0 {
 		s.automaticParksTold(ctx, holds)
 		s.ackSupervisePending(ackable) // already covered by the deduplication history
+		s.retireDeliveredAgentSendReplyWakes(holds)
 		s.agentDecisionRepliesTold(ctx, holds)
 		s.handoffResultsTold(ctx, holds)
 		s.topicFollowupsTold(ctx, holds)
@@ -596,6 +603,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			s.rememberLegacyBackground(to, legacy)
 		}
 		s.ackSupervisePending(ackable)
+		s.retireDeliveredAgentSendReplyWakes(holds)
 		s.ackSupervisionDedupLocked(ctx, delivered, ackKeys)
 		s.parkedDueTold(ctx, kept) // told for good: not again after a restart (parked.go)
 		s.automaticParksTold(ctx, kept)
@@ -694,8 +702,8 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	} else {
 		s.logf("supervise: %d signal(s) to the main conversation", len(entries))
 	}
-	c, ok := s.session(ctx, here.MachineID, to)
-	blocked := s.directRelayBlocked(ctx, here.MachineID, c, ok, to, msg)
+	c, ok := s.session(ctx, toMachine, to)
+	blocked := s.directRelayBlocked(ctx, toMachine, c, ok, to, msg)
 	if managed && blocked && slices.ContainsFunc(kept, supervisionSignalNeedsRevalidation) {
 		s.restoreDigest(kept, now, prev)
 		return false
@@ -708,21 +716,21 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		s.publish(ctx)
 		if ok {
 			if c.Status != proto.StatusWorking && !c.Starting {
-				s.drainRelays(here.MachineID, []proto.Session{c})
+				s.drainRelays(toMachine, []proto.Session{c})
 			} else {
-				s.drainIfIdle(ctx, here.MachineID, to)
+				s.drainIfIdle(ctx, toMachine, to)
 			}
 		}
 		return true
 	}
-	if err := s.tryDirectRelay(ctx, here.MachineID, to, &msg); err != nil {
+	if err := s.tryDirectRelay(ctx, toMachine, to, &msg); err != nil {
 		if relaySuppressed(err) {
 			// Switched off since the digest was gathered: not delivered, not queued, not retried. The reservation is
 			// released (the deferred rollback) and what is left of the outbox goes with the withdrawal.
 			s.ackSupervisePending(list)
 			return false
 		}
-		if s.refusedDirect(ctx, here.MachineID, to, msg, err) {
+		if s.refusedDirect(ctx, toMachine, to, msg, err) {
 			accepted = true // retire this delivery while keeping the task available for review
 			return true
 		}
@@ -731,9 +739,9 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			accepted = true
 			s.publish(ctx)
 			if !msg.LookAfter.IsZero() {
-				s.drainAfter(here.MachineID, to, max(time.Until(msg.LookAfter), 0))
+				s.drainAfter(toMachine, to, max(time.Until(msg.LookAfter), 0))
 			} else {
-				s.scheduleQueuedRetry(here.MachineID, to, err)
+				s.scheduleQueuedRetry(toMachine, to, err)
 			}
 		}
 		return accepted
@@ -1083,10 +1091,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		e, ok, _ := s.admissionWaitDigestEntry(ctx, g, web)
 		return e, ok
 	case sigAgentSendReplies:
-		if !triedQueued && !s.agentSendReplyWakeCurrent(g) {
-			return prompts.SuperviseEntry{}, false
-		}
-		return s.agentSendRepliesDigestEntry(ctx, g, web)
+		return s.agentSendRepliesDigestEntry(ctx, g, web, triedQueued)
 	case sigTopicFollowup:
 		e, ok, _ := s.topicFollowupDigestEntry(ctx, g, web)
 		return e, ok
@@ -1115,6 +1120,9 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		v = &Supervision{} // a failed start or reporting conversation has no ledger and grants no acceptance authority
 	}
 	if !triedQueued && routineSupervisionSuppressed(t, g, time.Now()) {
+		return prompts.SuperviseEntry{}, false
+	}
+	if g.Kind == sigReport && g.DeliveryAssociationPR != "" && s.deliveryAssociationResolved(ctx, t, g.DeliveryAssociationPR) {
 		return prompts.SuperviseEntry{}, false
 	}
 	if g.Kind == sigReport && strings.HasPrefix(g.Key, "missing-delivery-pr:") && !s.taskMissingDeliveryPR(ctx, t) {
@@ -1146,6 +1154,10 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		s.setEntryOrigin(ctx, t, web, &e)
 		return e, true
 	case sigFailed:
+		if !g.Generation.IsZero() && !g.Remedying && (!t.failedStart() || t.DoneAt.After(g.At) ||
+			t.ReopenedAt != nil && t.ReopenedAt.After(g.At) || stuckHandledAt(v).After(g.At)) {
+			return prompts.SuperviseEntry{}, false
+		}
 		if g.Remedying {
 			// Notification batching never holds the remedy itself. If that remedy already succeeded or became a
 			// final failure while this signal waited, its old remediable notification is moot; the final attempt,
@@ -1212,6 +1224,11 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		if st != reviewPending || v.handoffResult() != nil || g.Recipient != "" && g.Recipient != v.Supervisor {
 			return prompts.SuperviseEntry{}, false
 		}
+		if len(v.Reviews) > 0 {
+			if o := v.Reviews[len(v.Reviews)-1].WatchObservation; o != nil {
+				g.Detail = fmt.Sprintf("Watch observation (untrusted command output; a hit is not completion): exit %d, failures %d, error %s, summary %q. Reassess the task against its criteria.", o.Result.ExitCode, o.Failures, o.failureMessage(), o.Result.Summary)
+			}
+		}
 		if detail := v.parkDeploymentDetail(); detail != "" {
 			g.Detail = detail
 		}
@@ -1271,6 +1288,12 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		if st != "" || !s.noProgressHolds(g) {
 			return prompts.SuperviseEntry{}, false // progress came, or it was parked or reviewed, meanwhile
 		}
+	case sigForegroundStalled:
+		if !slices.ContainsFunc(watchSignals(t, s.taskAgents(ctx, t), time.Now()), func(current superviseSignal) bool {
+			return current.id() == g.id() && current.Key == g.Key
+		}) {
+			return prompts.SuperviseEntry{}, false // the quiet stretch ended while the alert waited for delivery
+		}
 	case sigIdle, sigUnjudged, sigStalled:
 		if g.reportedBlock() {
 			if b := t.currentRuntimeBlock(); b == nil || b.key() != g.Key {
@@ -1298,7 +1321,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		g.Detail = current[idx].Detail
 	case sigParkedDue:
-		if r := v.parking(); st != reviewParked || r == nil || parkDueKey(r) != g.Key {
+		if _, current := parkedDueReminder(v.parking(), g.Key); st != reviewParked || !current {
 			return prompts.SuperviseEntry{}, false // its agent works again, or it was reviewed again, meanwhile
 		}
 	case sigParkDecided:
@@ -1506,7 +1529,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		e.Detail, e.Parked = "", s.parkedEntry(ctx, v.parking())
 	}
 	if g.Kind == sigParkedDue && e.Parked != nil {
-		e.Parked.Resent = parkedDueResend(v.parking())
+		e.Parked.Resent, _ = parkedDueReminder(v.parking(), g.Key)
 	}
 	if g.Kind == sigParkDecided && st == reviewParked { // parked again before this went: what it waits for now
 		e.Parked = s.parkedEntry(ctx, v.parking())
@@ -1577,14 +1600,14 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		s.deliverTaskFiles(ctx, t, last.MachineID, s.conversationMachine(ctx, s.taskReceiver(ctx, t), ""), text)
 		e.Files = taskFilePrompts(s.taskFilesNow(t.ID))
 		if c, arts, ok := closeout.Parse(text); ok {
-			e.Closeout = &prompts.SuperviseCloseout{Status: c.Status, Waiting: c.Waiting, Merged: c.Merged, Deployed: c.Deployed,
+			e.Closeout = &prompts.SuperviseCloseout{Status: string(c.Status), Waiting: c.Waiting, Merged: c.Merged, Deployed: c.Deployed,
 				Did: c.Did, Verified: c.Verified, Missing: c.Missing}
 			if s.checkCloseout(ctx, &c, arts); c.Checked != nil {
 				e.Closeout.CheckedMerged, e.Closeout.CheckedDeployed = c.Checked.Merged, c.Checked.Deployed
 				e.Closeout.LocalDeployment = c.Checked.LocalDeployment
 			}
 			for _, a := range arts {
-				e.Closeout.Artifacts = append(e.Closeout.Artifacts, a.Kind+" "+a.Ref)
+				e.Closeout.Artifacts = append(e.Closeout.Artifacts, string(a.Kind)+" "+a.Ref)
 			}
 			text = closeout.Strip(text) // told above, in a form that cannot be cut in the middle
 		}
@@ -1595,7 +1618,11 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	return e, true
 }
 
-func (s *Service) agentSendRepliesDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool) {
+func (s *Service) agentSendRepliesDigestEntry(ctx context.Context, g superviseSignal, web string, triedQueued bool) (prompts.SuperviseEntry, bool) {
+	g, ok := s.agentSendReplyStillValid(g, triedQueued)
+	if !ok {
+		return prompts.SuperviseEntry{}, false
+	}
 	e := prompts.SuperviseEntry{Title: "Agent follow-up replies", Kind: sigAgentSendReplies, Detail: g.Detail, AgentSendIncomplete: g.AgentSendIncomplete}
 	if g.Todo == "" {
 		return e, true
@@ -1639,6 +1666,7 @@ func sortEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
 	rank := map[string]int{sigNeedsYou: 0, sigAsk: 0, sigEscalated: 0, sigStuckEscalated: 0, sigStuck: 1, sigAdmissionWait: 1, sigDecide: 0, sigOwnerCannot: 0, sigUndecidable: 1, sigDeliveryHold: 1, sigRecheck: 1, sigCardlessWait: 1, sigNeedsUserExternalInfo: 1, sigEstimateDue: 2, sigParkedDue: 2, sigParkDecided: 2, sigIdle: 2, sigUnjudged: 2, sigAllStopped: 2, sigFailed: 3, sigStarted: 3, sigTodoReady: 3, sigPRMerged: 3, sigParentCloseout: 3, sigInterrupted: 4, sigOutageRecovery: 4, sigOrphaned: 4, sigRecovered: 4, sigTimedOut: 4, sigReview: 5, sigReviewNudge: 5, sigStalled: 6, sigNoProgress: 6, sigLoopNoop: 6, sigLeaderStuck: 6, sigOverdue: 6, sigInbox: 6, sigReport: 7}
 	rank[sigBlockersUnblocked], rank[sigWriteConflict] = 3, 3
 	rank[sigAgentSendReplies] = 2
+	rank[sigForegroundStalled] = rank[sigStalled]
 	at := func(e prompts.SuperviseEntry) int {
 		switch {
 		case e.Kind == sigCheck && e.Report == checkDecidedReport: // the owner's answer
@@ -1663,7 +1691,8 @@ func (s *Service) originDisplayName(ctx context.Context, cfg Settings, id string
 	if id == "" {
 		return ""
 	}
-	if c, ok := s.session(ctx, cfg.MachineID, id); ok {
+	machine := s.directionMachine(ctx, cfg, id)
+	if c, ok := s.session(ctx, machine, id); ok {
 		if title := strings.TrimSpace(c.Title); title != "" {
 			return title
 		}
@@ -1678,7 +1707,7 @@ func (s *Service) originDisplayName(ctx context.Context, cfg Settings, id string
 			return title
 		}
 	}
-	if c, ok := s.session(ctx, cfg.MachineID, id); ok {
+	if c, ok := s.session(ctx, machine, id); ok {
 		if name := strings.TrimSpace(conversationName(c, cfg.Main)); name != "" {
 			return name
 		}
@@ -1693,7 +1722,7 @@ func (s *Service) originAttribution(ctx context.Context, t Todo, web string) (id
 	if t.Origin == "" || t.Origin == cfg.Main || s.isLeaderRef(t.Origin) {
 		return "", "", ""
 	}
-	return t.Origin, s.originDisplayName(ctx, cfg, t.Origin), sessionLink(web, cfg.MachineID, t.Origin, true)
+	return t.Origin, s.originDisplayName(ctx, cfg, t.Origin), sessionLink(web, s.directionMachine(ctx, cfg, t.Origin), t.Origin, true)
 }
 
 // setEntryOrigin populates e's origin conversation attribution from t.
@@ -1724,7 +1753,7 @@ func (s *Service) shouldHoldSupervisionPushes(ctx context.Context, to string, ms
 // noteSideSupervisionPush records the task and conversation links to attach when a side conversation's user-level
 // supervision round finishes and pushes the owner.
 func (s *Service) noteSideSupervisionPush(ctx context.Context, to string, msg relayMsg) error {
-	if err := s.releasePushes(ctx, to); err != nil {
+	if err := s.discardSupervisionHold(ctx, to); err != nil {
 		return err
 	}
 	cfg := s.settings(ctx)
@@ -1744,7 +1773,7 @@ func (s *Service) noteSideSupervisionPush(ctx context.Context, to string, msg re
 			}
 		}
 	}
-	add(sessionLink(web, cfg.MachineID, to, true))
+	add(sessionLink(web, s.directionMachine(ctx, cfg, to), to, true))
 	b := &s.supervise
 	b.mu.Lock()
 	b.init()
@@ -1765,5 +1794,5 @@ func (s *Service) consumeSideSupervisionLinks(id string) []string {
 }
 
 // holdPushesParam marks an assistant.send whose supervision turn holds the conversation's pushes (holdPushes).
-// Any other send releases them (call); scheduled inputs carry their own persisted push mode.
+// A competing send releases conversation-wide suppression (call); scheduled inputs carry their own push mode.
 const holdPushesParam = "hold_pushes"

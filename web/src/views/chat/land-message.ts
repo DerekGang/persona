@@ -1,6 +1,6 @@
 // Search hits, deep links and forwarded originals share the final seek after any paging or fold expansion.
 import { t } from "../../i18n";
-import { fetchFoldsForSearch, untilStill } from "../../lib/chat-search";
+import { fetchFoldsForSearch, untilStill } from "../../lib/chat-search-history";
 import { ApiError, fullItem, READ_TIMEOUT_MS } from "../../lib/api";
 import { rangeInMessage, textOf, turnCommentReply } from "../../lib/comment-marks";
 import type { TextAnchor } from "../../lib/comments";
@@ -39,6 +39,7 @@ export interface MessageView {
   land: (row: HTMLElement, scroller: HTMLElement) => void;
   /** Opens a read-only archived branch when an item was moved off the active branch (#18238). */
   openBranch?: (ref: BranchRef) => Promise<boolean>;
+  openEarlierItem?: (item: Item, current: () => boolean) => Promise<boolean>;
 }
 
 async function seekItem(view: MessageView, itemId: string, current: () => boolean, quiet = false, proof?: LandingProof) {
@@ -243,6 +244,11 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
   try {
     // A folded reply is not on screen. Open the fold (or archived historical branch) that holds the original.
     const whole = verified ?? await fullItem(mid, sid, item);
+    if (!current()) return;
+    if (await view.openEarlierItem?.(whole, current)) {
+      if (current()) open();
+      return;
+    }
     if (!current()) return;
     if (whole.branch_ref && view.openBranch) {
       const opened = await view.openBranch(whole.branch_ref);

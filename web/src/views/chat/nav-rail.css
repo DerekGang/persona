@@ -5,7 +5,12 @@
   scrollbar-width: none;
 }
 
-[data-chat-scroll][data-nav-compact] > [data-chat-content] {
+/* A phone-width pane's rail takes its own room at the right (default) or left edge of the transcript. */
+[data-chat-scroll][data-nav-compact]:not([data-nav-compact="left"]) > [data-chat-content] {
+  padding-inline-end: var(--nav-compact-inset);
+}
+
+[data-chat-scroll][data-nav-compact="left"] > [data-chat-content] {
   padding-inline-start: var(--nav-compact-inset);
 }
 
@@ -124,10 +129,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Experimental timeline highlights (#18813, #18867) — loaded lazily with NavRail only. */
+/* Experimental timeline highlights (#18813, #18867) — loaded lazily with NavRail only. By default the rail sits in
+   the right gutter (marks grow leftward, popovers open to the left); [data-nav-side="left"] mirrors every directional
+   anchor to the left gutter (#22806). */
 .nav-hl-active-bar {
   position: absolute;
-  left: 0;
+  right: 0;
   top: 50%;
   width: 2px;
   height: 10px;
@@ -139,7 +146,7 @@
 
 .nav-hl-shape {
   position: absolute;
-  left: 3px;
+  right: 3px;
   top: 50%;
   width: 6px;
   height: 6px;
@@ -200,7 +207,7 @@
   flex-shrink: 0;
   width: 3px;
   height: 3px;
-  margin-left: 2px;
+  margin-right: 2px;
   border-radius: 9999px;
   background-color: var(--attention);
   pointer-events: none;
@@ -210,9 +217,9 @@
 .nav-hl-controls {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 2px;
-  padding-left: 2px;
+  padding-right: 2px;
   margin-bottom: 6px;
   opacity: 0.22;
   transition: opacity 160ms ease;
@@ -267,10 +274,10 @@
   cursor: default;
 }
 
-/* Floating filter popover beside top of rail */
+/* Floating filter popover beside top of rail, toward the transcript */
 .nav-hl-popover {
   position: absolute;
-  left: calc(100% + 6px);
+  right: calc(100% + 6px);
   top: 0;
   z-index: 30;
   min-width: 196px;
@@ -325,7 +332,7 @@
 /* Active filter dismissible chip beside rail */
 .nav-hl-filter-chip {
   position: absolute;
-  left: calc(100% + 6px);
+  right: calc(100% + 6px);
   top: 0;
   z-index: 25;
   display: inline-flex;
@@ -352,7 +359,7 @@
   display: inline-block;
   width: 3px;
   height: 3px;
-  margin-left: 2px;
+  margin-right: 2px;
   border-radius: 9999px;
   background: var(--ink-3);
   opacity: 0.45;
@@ -370,7 +377,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  margin-left: 2px;
+  margin-right: 2px;
   padding: 2px 5px;
   border-radius: 9999px;
   border: 1px solid var(--line);
@@ -391,8 +398,10 @@
 
 /* Bottom LOD mode toggle (>120 turns) */
 .nav-hl-lod {
+  /* wider than the strip in some languages: grow toward the transcript, not past the pane's edge */
+  align-self: flex-end;
   margin-top: 6px;
-  margin-left: 2px;
+  margin-right: 2px;
   padding: 2px 6px;
   border-radius: 6px;
   border: 1px solid var(--line);
@@ -414,6 +423,46 @@
 .nav-hl-lod:hover {
   background: var(--hover);
   color: var(--ink);
+}
+
+/* Left-gutter mirror (#22806): marks grow rightward toward the transcript and popovers open to the right. */
+[data-nav-side="left"] .nav-hl-active-bar {
+  right: auto;
+  left: 0;
+}
+
+[data-nav-side="left"] .nav-hl-shape {
+  right: auto;
+  left: 3px;
+}
+
+[data-nav-side="left"] .nav-hl-star-dot {
+  margin-right: 0;
+  margin-left: 2px;
+}
+
+[data-nav-side="left"] .nav-hl-controls {
+  align-items: flex-start;
+  padding-right: 0;
+  padding-left: 2px;
+}
+
+[data-nav-side="left"] .nav-hl-popover,
+[data-nav-side="left"] .nav-hl-filter-chip {
+  right: auto;
+  left: calc(100% + 6px);
+}
+
+[data-nav-side="left"] .nav-hl-bucket-dot,
+[data-nav-side="left"] .nav-hl-overflow {
+  margin-right: 0;
+  margin-left: 2px;
+}
+
+[data-nav-side="left"] .nav-hl-lod {
+  align-self: flex-start;
+  margin-right: 0;
+  margin-left: 2px;
 }
 
 /* Preview card semantic pills & origin tag */

@@ -6,6 +6,7 @@ const TaskWorkspacePath = "/api/v1/modules/task-workspace"
 func init() {
 	Routes = append(Routes,
 		"GET "+TaskWorkspacePath+"/board",
+		"GET "+TaskWorkspacePath+"/history",
 		"GET "+TaskWorkspacePath+"/health",
 		"GET "+TaskWorkspacePath+"/capabilities",
 		"GET "+TaskWorkspacePath+"/directions",
@@ -38,6 +39,7 @@ func init() {
 		"POST "+TaskWorkspacePath+"/reorganize",
 		"POST "+TaskWorkspacePath+"/retitle",
 		"GET "+TaskWorkspacePath+"/tasks/{id}/trace",
+		"POST "+TaskWorkspacePath+"/progress", // the Progress button (docs/assistant/owner-utterances.md "Progress")
 	)
 }
 
@@ -49,7 +51,9 @@ type WorkspaceHierarchyLink struct {
 // WorkspaceHierarchy is the parent and immediate children of a task.
 type WorkspaceHierarchy struct {
 	WorkspaceHierarchyLink
-	Children []TaskID `json:"children"`
+	Children   []TaskID      `json:"children"`
+	Parent     *TaskSummary  `json:"parent,omitempty"`
+	ChildItems []TaskSummary `json:"child_items,omitempty"`
 }
 
 type WorkspaceSplitPriority string

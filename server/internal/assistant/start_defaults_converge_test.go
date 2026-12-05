@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -567,7 +569,7 @@ func TestStartDefaultsPreviewCallerResolutionMatchesStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.store().(*profileTaskStore).failKey(modelProfilesKey, errors.New("profile read failed"))
+		s.store().(*profileTaskStore).FailKey(modelProfilesKey, errors.New("profile read failed"))
 		code, out := postStartDefaultsPreview(t, s, `{"task":{"machine":"box"},"caller":{"tier":"quick"}}`)
 		if code != http.StatusInternalServerError || !strings.Contains(out["error"].(string), "profile read failed") {
 			t.Fatalf("profile read failure: %d %v", code, out)
@@ -1111,23 +1113,6 @@ func TestStartDefaultsCandidateSourceSeam(t *testing.T) {
 	if st := startsOf(f2)[0]; st["model"] != "gw-model" {
 		t.Fatalf("an unreadable source did not fall back to the ordinary start: %v", st)
 	}
-}
-
-// stubCandidateSource is a fixed candidate source for the seam test; err makes it unreadable.
-type stubCandidateSource struct {
-	rows      map[string]startCandidate
-	err       error
-	requested *[][]string
-}
-
-func (s stubCandidateSource) candidates(_ context.Context, _ string, names []string) (map[string]startCandidate, error) {
-	if s.requested != nil {
-		*s.requested = append(*s.requested, slices.Clone(names))
-	}
-	if s.err != nil {
-		return nil, s.err
-	}
-	return s.rows, nil
 }
 
 // Candidate evaluation is bounded by the rule, not by unrelated profile tiers. One ordinary inventory read covers
