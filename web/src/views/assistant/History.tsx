@@ -376,7 +376,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
               <Button size="sm" tone="quiet" icon="retry" busy={retrying} onClick={retry} className="touch-hit">{t("assistant-history-load.retry")}</Button>
             </div>
           )}
-          {!loading && !error && all.length === 0 && (
+          {!loading && !error && all.length === 0 && !archivedView && (
             <Empty icon="chat" title={t("assistant-history.empty_title")}>
               {t("assistant-history.empty_body")}
             </Empty>

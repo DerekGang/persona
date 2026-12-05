@@ -180,6 +180,17 @@ describe("All chats top Archived chip (#21060)", () => {
     expect(host.textContent).not.toContain("暂无已归档对话");
   });
 
+  it("shows only the Archived empty state on a hub with no conversations (#21124 ARK R5)", async () => {
+    // A fresh/emptied hub opened directly at /history/archived must not stack the generic page empty
+    // ("暂无对话" + the send-a-message body) with the Archived empty.
+    hub.fetched = [];
+    hub.state = { assistant: null, sessions: {} };
+    await mount("archived");
+    expect(host.textContent).toContain("暂无已归档对话");
+    // The generic page empty (title 暂无对话 + the send-a-message body) must not stack with the Archived empty.
+    expect(host.textContent).not.toContain("向 Persona 发送一条消息后");
+  });
+
   it("does not stack the Archived empty state with the needs-action empty (#21124 ARK P3)", async () => {
     // A non-archived chat with a pending topic makes the Needs-action chip appear; the archived row has no pending
     // topics, so enabling that filter empties the archived bucket. The needs-action empty must own the message alone.
