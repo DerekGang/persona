@@ -185,7 +185,10 @@ func (s *Service) noteSentinelTurn(ctx context.Context, t Todo, work time.Time) 
 		return false
 	}
 	state := t.Supervision.state(t)
-	if state == reviewPending || state == reviewNeedsUser || state == reviewParked || state == reviewUserCheck || state == reviewTimedOut {
+	// reviewClosing (timeout_closing) is a held/authoritative state exactly like reviewTimedOut: closeStalledTask
+	// has just stopped the terminal agent with stop_cause=timeout, and autoDoneSkip treats both as held from the
+	// judge. An armed episode must not auto-resume that deliberately stopped agent (#19627 ARK R11 P2).
+	if state == reviewPending || state == reviewNeedsUser || state == reviewParked || state == reviewUserCheck || state == reviewTimedOut || state == reviewClosing {
 		return false
 	}
 	workKey := work.UTC().Format(time.RFC3339Nano)
@@ -261,12 +264,20 @@ func (s *Service) maybeSentinelRecoveryDoc(ctx context.Context, t Todo, agents [
 		return
 	}
 	state := t.Supervision.state(t)
-	if state == reviewPending || state == reviewNeedsUser || state == reviewParked || state == reviewUserCheck || state == reviewTimedOut {
+	// reviewClosing is the timeout-closing state where closeStalledTask deliberately stopped the agent with
+	// StopTimeout; hold/clear the armed episode here exactly like reviewTimedOut so the sentinel path cannot
+	// restart that agent (#19627 ARK R11 P2, inline 4814060758).
+	if state == reviewPending || state == reviewNeedsUser || state == reviewParked || state == reviewUserCheck || state == reviewTimedOut || state == reviewClosing {
 		s.clearSentinelRecovery(ctx, t.ID)
 		return
 	}
 	if t.Supervision.State == reviewAccepted || t.Supervision.State == reviewCancelled {
 		s.clearSentinelRecovery(ctx, t.ID)
+		return
+	}
+	// Shutdown drain has begun: do not dispatch new deliveries or touch the WaitGroup after drainInflight starts
+	// waiting on sentinelWg, which could panic "Add called concurrently with Wait" (#19627 ARK R11 P3).
+	if s.stopping.Load() {
 		return
 	}
 	ep, ok := doc[t.ID]
@@ -474,6 +485,14 @@ func (s *Service) dispatchSentinelNudge(sweepCtx context.Context, t Todo, d sent
 		b.sentinelInflightMu.Unlock()
 		return
 	}
+	// Shutdown drain has set stopping and is about to wait on sentinelWg (writer_lease.go). The Add must happen
+	// under the same lock the drain fences on before Wait; a dispatch that observes stopping here must not Add,
+	// otherwise Add can race Wait's zero counter and panic ("Add called concurrently with Wait") during shutdown
+	// (#19627 ARK R11 P3, inline 4814060761; same guard as relay_presence.go).
+	if s.stopping.Load() {
+		b.sentinelInflightMu.Unlock()
+		return
+	}
 	b.sentinelInflight[t.ID] = struct{}{}
 	b.sentinelWg.Add(1)
 	b.sentinelInflightMu.Unlock()
@@ -523,6 +542,16 @@ func (s *Service) deliverSentinelNudge(ctx context.Context, t Todo, d sentinelNu
 		})
 	}
 	if d.stopped {
+		// Defense in depth for the timeout-closing state (reviewClosing is already held by the planner): a target
+		// whose terminal stop cause is supervision timeout was deliberately stopped by closeStalledTask, and
+		// resumeAllowed would otherwise permit StopTimeout (SupervisorMayResume). Refuse the resume exactly like
+		// resumeStoppedPlaceholderTarget does, account the attempt as a refusal so the episode converges to
+		// escalation instead of restarting the timeout-stopped agent (#19627 ARK R11 P2, inline 4814060758).
+		if d.target.Capabilities != nil && d.target.Capabilities.StopCause == proto.StopTimeout {
+			s.logf("sentinel recovery: task %s resume nudge %d refused: target stopped on supervision timeout", t.ID, d.attempt)
+			settle(false)
+			return
+		}
 		// The sentinel often follows an OOM/self-exit/restart that leaves the terminal agent in the read-only stopped
 		// state (agent_stopped refuses a plain session.send). Route such a target through the guarded supervisor resume
 		// path (resumeAllowed + session.start + send), the same path a rework uses; if supervisor resume is not allowed

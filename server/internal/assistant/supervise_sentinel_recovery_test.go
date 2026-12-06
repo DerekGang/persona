@@ -992,3 +992,100 @@ func TestSentinelRecoveryStorelessConcurrentReadAndSettleRace(t *testing.T) {
 		t.Fatalf("exactly one nudge should be delivered, got %d", len(sent))
 	}
 }
+
+// R11 P2 (inline 4814060758): reviewClosing (timeout_closing) is the state closeStalledTask enters after
+// deliberately stopping the terminal agent with stop_cause=timeout. The sentinel planner must hold/clear the
+// armed episode exactly like reviewTimedOut and must not auto-resume that agent.
+func TestSentinelRecoveryClosingStateClearsEpisodeWithoutNudge(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+		v.State = reviewClosing
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-closing", WorkKey: "w-closing", Pending: true,
+	}})
+	current := todoNow(s, todo.ID)
+	s.maybeSentinelRecovery(ctx, current, sentinelTestAgents(), machineSessions{}, time.Now())
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("reviewClosing task must not receive a nudge: %v", sent)
+	}
+	// startCalls includes the fixture's original task-launch start; only a sentinel resume carries
+	// resume_session_id / the sentinel client_msg_id.
+	for _, p := range startCalls(f) {
+		if _, isResume := p["resume_session_id"]; isResume {
+			t.Fatalf("reviewClosing task must not resume via session.start: %+v", p)
+		}
+	}
+	if got := sentinelBudget(t, s); len(got) != 0 {
+		t.Fatalf("episode should be cleared for reviewClosing, got %+v", got)
+	}
+}
+
+// R11 P2 defense in depth: even if a StopTimeout-stopped target reaches the stopped-resume delivery branch
+// (e.g. the state transitioned after dispatch), the worker must refuse the resume — mirroring
+// resumeStoppedPlaceholderTarget — and account the refusal so the episode converges to escalation instead of
+// restarting the agent the supervision timeout deliberately stopped.
+func TestSentinelRecoveryStopTimeoutTargetIsNotResumed(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	timeoutStopped := proto.Session{
+		SessionID: "s1", MachineID: "box", Agent: "claude",
+		Status: proto.StatusInterrupted, State: proto.StateUnknown,
+		Capabilities: &proto.SessionCapabilities{Read: true, Terminal: true, Send: false, StopCause: proto.StopTimeout},
+	}
+	f.setSessions("box", timeoutStopped)
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-timeout", WorkKey: "w-timeout", Pending: true,
+	}})
+	s.maybeSentinelRecovery(ctx, todo, []proto.Session{timeoutStopped}, machineSessions{}, time.Now())
+
+	waitFor(t, "the StopTimeout refusal accounting", func() bool {
+		return sentinelBudget(t, s)[todo.ID].Attempts == 1
+	})
+	// Filter the fixture's original task-launch start; the sentinel resume would carry resume_session_id.
+	for _, p := range startCalls(f) {
+		if _, isResume := p["resume_session_id"]; isResume {
+			t.Fatalf("a supervision-timeout-stopped agent must not be resumed via session.start: %+v", p)
+		}
+	}
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("no raw send is expected for a stopped target: %v", sent)
+	}
+	ep := sentinelBudget(t, s)[todo.ID]
+	if !ep.Pending || ep.Escalated {
+		t.Fatalf("a refused StopTimeout attempt should keep the episode armed for cap convergence: %+v", ep)
+	}
+}
+
+// R11 P3 (inline 4814060761): once shutdown drain has set stopping, a late sweep must not dispatch a nudge or
+// touch the WaitGroup/in-flight marker, avoiding Add-concurrent-with-Wait panic in drainInflight.
+func TestSentinelRecoveryNoDispatchAfterShutdownStopping(t *testing.T) {
+	withSentinelGap(t, 0)
+	s, f, todo := newSentinelService(t)
+	ctx := context.Background()
+	agent := sentinelTestAgents()[0]
+	f.setSessions("box", agent)
+	s.saveSentinelRecovery(ctx, sentinelRecoveryDoc{todo.ID: sentinelEpisode{
+		EpisodeKey: "ep-stop", WorkKey: "w-stop", Pending: true,
+	}})
+	s.stopping.Store(true)
+	t.Cleanup(func() { s.stopping.Store(false) })
+
+	s.maybeSentinelRecovery(ctx, todo, []proto.Session{agent}, machineSessions{}, time.Now())
+	if sent := sentToAgent(f); len(sent) != 0 {
+		t.Fatalf("no nudge may be dispatched after stopping: %v", sent)
+	}
+	b := &s.supervise
+	b.sentinelInflightMu.Lock()
+	_, busy := b.sentinelInflight[todo.ID]
+	b.sentinelInflightMu.Unlock()
+	if busy {
+		t.Fatal("a stopping sweep must not mark the task in flight or Add to sentinelWg")
+	}
+}
