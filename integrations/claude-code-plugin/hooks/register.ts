@@ -431,6 +431,21 @@ export const register: Register = on => {
     )
     return started
   })
+
+  on('session.end', async ($, e, next) => {
+    // A one-shot `claude -p` run fires session.end when the turn finishes (#24253), but the detached
+    // poll loop started in session.start is inside a 25 s held /poll and is not awaited by the
+    // session-end chain. Bump the generation so the while-loop guard exits once the current poll
+    // settles, and issue the existing fast wait_ms:1 wake poll. The node's same-session
+    // single-flight (ccPluginRegistry.polled closes the older waiting channel when a newer poll
+    // arrives) answers the old 25 s hold at once with an empty list, so the UDS request completes
+    // and the process can exit instead of waiting out POLL_WAIT_MS. The engine's http.fetch init
+    // has no signal field (it is stripped at the op boundary), so aborting the request from the
+    // plugin is not available; the server-side release is the deterministic path.
+    loop++
+    void wakePoll?.()
+    return next(e)
+  })
 }
 
 function handleToolDone(
