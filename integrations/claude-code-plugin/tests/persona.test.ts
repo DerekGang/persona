@@ -449,6 +449,63 @@ describe('persona plugin', () => {
     expect(w.requests.filter(r => r.url.endsWith('/poll'))).toHaveLength(pollCalls.length)
   })
 
+  test('keeps the poll loop alive across a /clear session.end (#24299 P1)', async ($, on) => {
+    // The loop is deliberately designed to survive /clear: session.end reason 'clear' fires without
+    // a matching session.start, and each poll re-reads the current session id and re-anchors on
+    // change (register.ts header comment). Stopping the generation here would leave the session
+    // unpolled (and permission/question bridging lost) until the plugin is reloaded.
+    let releaseFirst: (() => void) | undefined
+    let firstEntered: (() => void) | undefined
+    const firstEnter = new Promise<void>(resolve => {
+      firstEntered = resolve
+    })
+    let secondLongEntered: (() => void) | undefined
+    const secondLongEnter = new Promise<void>(resolve => {
+      secondLongEntered = resolve
+    })
+    let releaseSecond: (() => void) | undefined
+    const waitMsCalls: number[] = []
+    const w = world(on, [], undefined, {
+      onPoll: async e => {
+        const rawBody = typeof e.init?.body === 'string' ? e.init.body : '{}'
+        const waitMs = Number((JSON.parse(rawBody) as Record<string, unknown>).wait_ms ?? 0)
+        waitMsCalls.push(waitMs)
+        if (waitMsCalls.length === 1) {
+          firstEntered?.()
+          await new Promise<void>(resolve => {
+            releaseFirst = resolve
+          })
+          return { status: 200, body: { messages: [] } }
+        }
+        if (waitMs === 25_000) {
+          secondLongEntered?.()
+          await new Promise<void>(resolve => {
+            releaseSecond = resolve
+          })
+        }
+        return { status: 200, body: { messages: [] } }
+      },
+    })
+
+    await $.session.start(start)
+    await firstEnter
+
+    const sessionEnd = ($.session as unknown as { end?: (e: Record<string, unknown>) => Promise<unknown> }).end
+    // /clear: the handler must NOT bump the generation or issue the wait_ms:1 release wake.
+    await sessionEnd?.call($.session, { reason: 'clear', sessionId: SESSION })
+
+    // Let the held first poll settle; the surviving loop must issue another regular 25 s poll.
+    releaseFirst?.()
+    await secondLongEnter
+    expect(waitMsCalls).toEqual([25_000, 25_000])
+    expect(waitMsCalls.some(waitMs => waitMs === 1)).toBe(false)
+
+    // Tear the test's loop down through the real terminal path so the runner exits cleanly.
+    await sessionEnd?.call($.session, { reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
+    releaseSecond?.()
+    await w.clock.settle()
+  })
+
   test('queues a busy message without blocking the poll loop and aborts the active main-loop turn on interrupt', async ($, on) => {
     const w = world(on, [
       { status: 200, body: { messages: [{ id: 'm-busy', text: 'also check edge cases', deadline_ms: 9_000 }] } },
