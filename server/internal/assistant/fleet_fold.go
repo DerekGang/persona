@@ -711,17 +711,22 @@ func (s *Service) crossComponentLocked(seeds ...string) map[string]bool {
 	return seen
 }
 
-// dropRemovedFoldMachinesLocked removes machines that are no longer in s.devs from foldMeta/folds and returns
-// the remaining machines whose cross-machine parent or child edge was broken by the removal.
+// dropRemovedFoldMachinesLocked removes machines that are no longer present in the device or
+// logical-index view from foldMeta/folds and returns the remaining machines whose cross-machine
+// parent or child edge was broken by the removal. Presence is decided by one round-wide
+// devicePresenceView: a failed logical index read with a fresh last-good snapshot (or no usable
+// snapshot at all) is an unknown outage, not confirmed removal, so projected-only fold roots are
+// retained instead of being pruned and rebuilt from an empty list (#24009 P2).
 // Caller holds s.fleet.foldMu.
 func (s *Service) dropRemovedFoldMachinesLocked() []string {
 	if s.devs == nil || len(s.fleet.foldMeta) == 0 {
 		return nil
 	}
+	presence := s.devicePresenceView()
 	f := &s.fleet
 	var affected []string
 	for m := range f.foldMeta {
-		if s.devs.Has(m) {
+		if presence.present(m) {
 			continue
 		}
 		delete(f.foldMeta, m)

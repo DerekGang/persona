@@ -242,6 +242,72 @@ func (s *Service) physicalDevices() Devices {
 	return s.devs
 }
 
+// logicalLastGoodRows returns the last successfully read logical index snapshot while it is still
+// within logicalIndexMaxStale. It is the read-only cache view used by decisions that must not treat
+// a failed re-read as confirmed absence (fold pruning during a recoverable outage). The second
+// return is false when no usable snapshot exists (cold cache or the last good read is too old).
+func (s *Service) logicalLastGoodRows() ([]db.LogicalConversation, bool) {
+	b := &s.logical
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.index == nil || b.at.IsZero() || time.Since(b.at) >= logicalIndexMaxStale {
+		return nil, false
+	}
+	return b.rows, true
+}
+
+// devicePresenceView is the one-round presence decision used by fold-machine pruning. It reads the
+// logical index at most once per prune round: a successful strict read is authoritative; when that
+// read fails, a fresh last-good snapshot stands in; with neither, presence is unknown and callers
+// retain the machine's fold state instead of pruning on an outage.
+type devicePresenceView struct {
+	physical       func(string) bool
+	logicalWrapped bool
+	logical        []db.LogicalConversation
+	// logicalAuthoritative is true when logical rows come from a successful strict read.
+	logicalAuthoritative bool
+	// logicalUsable is false when the logical index has no usable snapshot (cold cache or stale).
+	logicalUsable bool
+}
+
+func (s *Service) devicePresenceView() devicePresenceView {
+	view := devicePresenceView{physical: s.physicalDevices().Has}
+	if _, ok := s.devs.(*logicalDevices); !ok {
+		return view
+	}
+	view.logicalWrapped = true
+	if rows, _, err := s.readLogicalIndex(false); err == nil {
+		view.logical, view.logicalAuthoritative, view.logicalUsable = rows, true, true
+		return view
+	}
+	if cached, ok := s.logicalLastGoodRows(); ok {
+		view.logical, view.logicalUsable = cached, true
+	}
+	return view
+}
+
+// present reports whether a fold root must be retained this round. Physical devices are
+// authoritative. For a projected-only logical root the index decides on a successful read or a
+// fresh last-good snapshot; when the logical index is wrapped but no snapshot is usable (cold cache
+// or the outage outlasted logicalIndexMaxStale), presence is unknown and the root is retained.
+func (v devicePresenceView) present(machine string) bool {
+	if v.physical(machine) {
+		return true
+	}
+	if !v.logicalWrapped {
+		return false
+	}
+	if !v.logicalUsable {
+		return true // unknown read: never prune fold state on an outage
+	}
+	for i := range v.logical {
+		if v.logical[i].MachineID == machine {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *logicalDevices) Has(machine string) bool {
 	if d.Devices.Has(machine) {
 		return true
