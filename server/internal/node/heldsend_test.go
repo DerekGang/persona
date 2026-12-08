@@ -44,3 +44,40 @@ func TestHeldSendOnScreen(t *testing.T) {
 		t.Fatal("an expired message")
 	}
 }
+
+// A Claude session Persona cannot read a terminal pane from (the desktop app or an IDE extension) never shows the
+// held-message dialog on a screen read, so the screen-matched `on` path cannot feed its card (#25972). The node still
+// keeps the message it sent with the sender and full text; `latest` hands the newest live one to the read-only card
+// projection without requiring a dialog match. Expired entries and other sessions are not returned.
+func TestHeldSendLatestForReadOnlyCard(t *testing.T) {
+	const id = "0d000000-0000-4000-8000-00000000000b"
+	from := dialogwire.HeldSend{From: "Release lead", FromRuntime: "Antigravity", FromSession: "agy-lead"}
+	now := time.Now()
+
+	var l heldSendLog
+	if _, ok := l.latest(id, now); ok {
+		t.Fatal("empty log returned a held send")
+	}
+
+	l.add(id, "older message", from, now.Add(-time.Hour))
+	newest := "Pause the migration and wait for my backup confirmation."
+	l.add(id, newest, from, now)
+	l.add("other-session", "someone else's message", dialogwire.HeldSend{From: "Someone else"}, now)
+
+	got, ok := l.latest(id, now)
+	if !ok {
+		t.Fatal("latest live held send not found")
+	}
+	if got.Text != newest || got.From != "Release lead" || got.FromRuntime != "Antigravity" || got.FromSession != "agy-lead" {
+		t.Fatalf("latest = %+v, want the newest full HeldSend", got)
+	}
+
+	// The newest entry past the keep window is skipped; an older live one is still returned.
+	var aged heldSendLog
+	aged.add(id, "still live", from, now.Add(-time.Minute))
+	aged.add(id, "expired newest", from, now.Add(-heldSendKeep-time.Minute))
+	got, ok = aged.latest(id, now)
+	if !ok || got.Text != "still live" {
+		t.Fatalf("latest should skip the expired newest and return the older live one: %+v %v", got, ok)
+	}
+}

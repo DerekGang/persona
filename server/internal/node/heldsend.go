@@ -51,6 +51,29 @@ func (l *heldSendLog) add(id, text string, from dialogwire.HeldSend, now time.Ti
 	l.sent[id] = kept
 }
 
+// latest returns the newest still-live kept message for session id, without matching a screen dialog. It feeds the
+// read-only held card for sessions Persona cannot read a terminal pane from (desktop app / IDE, #25972): the node
+// knows the message it sent and that the session held it (peerHeldSeen), even though no screen read exposes the
+// Held-message dialog. ok false when the session has no live kept message.
+func (l *heldSendLog) latest(id string, now time.Time) (dialogwire.HeldSend, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var best *heldSend
+	for i := range l.sent[id] {
+		h := &l.sent[id][i]
+		if now.Sub(h.at) > heldSendKeep {
+			continue
+		}
+		if best == nil || h.at.After(best.at) {
+			best = h
+		}
+	}
+	if best == nil {
+		return dialogwire.HeldSend{}, false
+	}
+	return best.send, true
+}
+
 // on is the kept message to session id that the held-message dialog at the bottom of plain shows: the newest whose
 // first words (peerNeedle) are in the dialog's message rows, white space aside. ok false when the screen shows no such
 // dialog, or no kept message is certainly the one shown.

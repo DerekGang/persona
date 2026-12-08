@@ -3158,6 +3158,14 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if held, ok := n.heldSends.on(p.SessionID, text); p.Dialog && ok {
 			res["held"] = held // the message an outside Claude holds on this screen, sent by this node (heldsend.go)
+		} else if p.Dialog && text == "" && status == proto.StatusOffline {
+			// A Claude session Persona cannot read a terminal pane from (desktop app / IDE, #25972) reads as
+			// offline/empty and has no screen dialog to match against, but the node kept the peer message it sent
+			// and knows the session held it. Return the newest kept send as a read-only held payload (no
+			// Deliver/Deny keys) so the assistant draws the "handle it on the computer" card.
+			if held, ok := n.heldSends.latest(p.SessionID, time.Now()); ok {
+				res["held"] = held
+			}
 		}
 		if ms := n.screenRefresh(p.SessionID); ms > 0 {
 			res["refresh_ms"] = ms // a client polling a screen that cannot stream may read it this often (#17048)
