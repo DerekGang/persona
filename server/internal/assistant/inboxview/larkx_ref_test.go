@@ -104,3 +104,30 @@ func TestBuildExternalPathLarkx(t *testing.T) {
 		t.Fatalf("path %+v lacks the chat-container ref that matches a chat-level watch", path)
 	}
 }
+
+// End-to-end entity projection (#26194 third concern): once the larkx arrival builds the canonical lark chat/thread
+// path, Project must surface both bindable entities (thread + chat) through the existing provider=="lark" switch in
+// entities() — no larkx-specific entity/label branch is needed because the path is canonicalized at the source.
+func TestLarkxPathProjectsChatAndThreadEntities(t *testing.T) {
+	const chat = "7600000000000000001"
+	const topic = "7710000000000000002"
+	thing := connector.InboxThing{
+		Thread: chat + ":" + topic,
+		Tags:   []connector.Tag{{Key: connector.TagChat, Value: chat, Name: "Release Team"}},
+	}
+	path := inboxview.BuildExternalPath("larkx", "", "", false, "", "", "", false, "", 1, thing)
+	item := inboxview.NewItem(path, "Release planning", "Release Team")
+	options := projectEntities(t, item)
+	if len(options) != 2 {
+		t.Fatalf("larkx topic entities = %d options %+v, want thread + chat", len(options), options)
+	}
+	if options[0].Kind != "thread" || options[0].Ref.Item.ID != topic {
+		t.Fatalf("first entity = %+v, want thread/%s", options[0], topic)
+	}
+	if options[1].Kind != "chat" || options[1].Ref.Container.ID != chat {
+		t.Fatalf("second entity = %+v, want chat/%s", options[1], chat)
+	}
+	if options[0].Label == "" || options[1].Label == "" {
+		t.Fatalf("entity labels must be localized: %+v %+v", options[0], options[1])
+	}
+}
