@@ -753,7 +753,7 @@ export default function ConversationTopicsBar({
             />
           </label>
           {!resolveNote.trim() && (
-            <p className="text-[11.5px] leading-relaxed text-ink-3">{t("conversation-topics.resolve_note_required")}</p>
+            <p className="text-submeta leading-relaxed text-ink-3">{t("conversation-topics.resolve_note_required")}</p>
           )}
         </div>
       </Dialog>
