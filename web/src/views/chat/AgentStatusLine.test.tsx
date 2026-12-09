@@ -88,6 +88,19 @@ describe("Agent status line", () => {
     expect(gitPanelCwd(branchOnly)).toBe("/work/topic/src");
   });
 
+  it("does not fall back to the start branch for a detached current worktree (#26986)", () => {
+    const detached = {
+      ...session,
+      repo_root: "/work/project",
+      worktree: "/work/project",
+      branch: "main",
+      current_cwd: "/work/project/.worktrees/detached",
+      current_worktree: "/work/project/.worktrees/detached",
+      // current_branch absent: HEAD is detached there.
+    };
+    expect(workingLocation(detached)?.branch).toBe("");
+  });
+
   it("uses a single unambiguous live subscription for the session's engine", () => {
     const claude = { ...quota, id: "claude", provider: "claude" };
     expect(sessionQuota([quota, claude], session, now)?.windows.map((window) => window.label)).toEqual(["5h"]);

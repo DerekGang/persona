@@ -179,7 +179,11 @@ function Environment({ session, machineName, onInfo }: Pick<OverviewProps, "sess
   // The environment card follows the agent's current directory after a `cd` into a worktree (#26986); the start
   // worktree fields still drive the sidebar grouping elsewhere.
   const currentCwd = session.current_cwd || session.cwd;
-  const currentBranch = session.current_branch ?? session.branch;
+  const hasCurrentPlace = Boolean(session.current_worktree || session.current_cwd);
+  // An explicit current_branch wins; absent with a current place means detached there (do not show the start branch).
+  const currentBranch = session.current_branch !== undefined
+    ? session.current_branch
+    : hasCurrentPlace ? "" : session.branch;
   const currentWorktree = session.current_worktree || session.worktree;
   const worktree = Boolean(currentWorktree && session.repo_root && currentWorktree !== session.repo_root);
   const worktreePath = worktree && (currentWorktree !== currentCwd || !currentBranch);
