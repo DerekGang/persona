@@ -902,8 +902,8 @@ func (d *DB) SetTodoSomeday(ctx context.Context, id string, until *time.Time) (r
 		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
 			return err
 		}
-		// Write the owner-priority flag after the state write: a separate UPDATE before WriteTodoStateTx changes
-		// the row's xmin and trips its optimistic lockTodoState xmin check (ErrTodoStateConflict, #27974).
+		// Write the flag after the state write: a separate UPDATE before WriteTodoStateTx changes the row xmin and
+		// trips its optimistic lockTodoState check (ErrTodoStateConflict, #27974).
 		if setOwnerOverride {
 			if _, err := tx.Exec(ctx, `UPDATE todos SET owner_priority_override = true WHERE id = $1`, id); err != nil {
 				return err
