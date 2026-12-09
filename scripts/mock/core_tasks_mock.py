@@ -123,6 +123,12 @@ def register(d):
            "MOCK_CORE_TASKS_SEARCH=off: no tasks_search_v1, the list ignores q; =refuse: listed, but q answers 409 (#24893); "
            "MOCK_TASK_BLOCKERS=1: a task blocked by another, with titles, and a waiting one; =before: as a hub before #26743")
     if not MODE:
+        # A legacy-manager hub without the Task contracts refuses the revision probe with 409
+        # tasks_contracts_unavailable rather than a generic 404, so TodosSplitGate confirms the legacy page (#27784).
+        d.route("GET", r"/api/v1/tasks/revision",
+                lambda h, req: h.send_json(
+                    {"error": "this manager does not provide the task contracts",
+                     "code": "tasks_contracts_unavailable"}, 409))
         return
 
     d.feature("tasks_contracts_v1", "tasks_write_routes_v1")
