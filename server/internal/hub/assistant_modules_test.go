@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
-	"github.com/nwverse/persona/server/internal/modapi"
 )
 
 func TestAssistantModulesOverBus(t *testing.T) {
@@ -84,11 +83,25 @@ func TestAssistantModulesOverBus(t *testing.T) {
 	if got := request(http.MethodGet, "", "", http.StatusOK); len(got.Disabled) != 0 || len(got.Enabled) != 0 {
 		t.Fatalf("default manager switch = %+v", got)
 	}
-	compiled := slices.ContainsFunc(kernel.Builtin(), func(m modapi.Module) bool { return m.Info().ID == "task-workspace" })
-	if got := request(http.MethodPut, manager, enable, http.StatusOK); got.RestartRequired != compiled ||
-		slices.Contains(got.Loaded, "task-workspace") ||
-		!slices.Equal(got.Disabled, []string{"glasses"}) || !slices.Equal(got.Enabled, []string{"task-workspace"}) {
+	compiled, hotReload := false, false
+	for _, m := range kernel.Builtin() {
+		if m.Info().ID == "task-workspace" {
+			compiled = true
+			hotReload = m.Info().HotReload
+		}
+	}
+	got := request(http.MethodPut, manager, enable, http.StatusOK)
+	// #28638 made task-workspace hot-reloadable: enabling a compiled hot module loads it at once and needs no
+	// restart. A cold module keeps the old contract (restart required, absent from the live Loaded list).
+	if hotReload {
+		if got.RestartRequired || !slices.Contains(got.Loaded, "task-workspace") {
+			t.Fatalf("hot module switch = %+v, want no restart and task-workspace loaded", got)
+		}
+	} else if got.RestartRequired != compiled || slices.Contains(got.Loaded, "task-workspace") {
 		t.Fatalf("selected manager switch = %+v", got)
+	}
+	if !slices.Equal(got.Disabled, []string{"glasses"}) || !slices.Equal(got.Enabled, []string{"task-workspace"}) {
+		t.Fatalf("selected manager switch lists = %+v", got)
 	}
 	if got := request(http.MethodGet, manager, "", http.StatusOK); !slices.Equal(got.Enabled, []string{"task-workspace"}) {
 		t.Fatalf("selected manager read = %+v", got)
