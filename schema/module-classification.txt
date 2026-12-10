@@ -198,6 +198,7 @@ go server/internal/assistant/memorydream core
 go server/internal/assistant/memrecall core
 go server/internal/assistant/modeleval core
 go server/internal/assistant/models core
+go server/internal/assistant/modruntime core
 go server/internal/assistant/navprefs core
 go server/internal/assistant/nodeupdate core
 go server/internal/assistant/outboundonce core
@@ -286,6 +287,7 @@ go server/internal/assistant/todocategory core
 go server/internal/assistant/tododir core
 go server/internal/assistant/todohandoff core
 go server/internal/assistant/todolist core
+go server/internal/assistant/tooltelemetry core
 go server/internal/assistant/topicsnapshot core
 go server/internal/assistant/translatesegment core
 go server/internal/assistant/tray core
@@ -510,6 +512,7 @@ go server/internal/tunnel core
 go server/internal/tzguard core
 go server/internal/update core
 go server/internal/update/updatetest core
+go server/internal/updatelayers core
 go server/internal/upgrade core
 go server/internal/usagesource core
 go server/internal/webasset core
