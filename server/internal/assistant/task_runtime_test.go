@@ -68,6 +68,33 @@ func TestReportTaskRuntimeContract(t *testing.T) {
 	}
 }
 
+func TestDoneReportWithoutWaitClearsStaleWaitingState(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	a := todo.Agents[0]
+	ctx := t.Context()
+
+	blocked := `{"kind":"blocked","text":"Need owner decision","wait_state":{"waiting_on":"user","wait_target":{"kind":"todo","ref":"todo_decision"},"reason":"Confirm the approach"}}`
+	if got := s.agentTool(ctx, a.MachineID, a.SessionID, "report_to_supervisor", json.RawMessage(blocked)); got.IsError {
+		t.Fatalf("blocked report: %+v", got)
+	}
+	if after := todoNow(s, todo.ID); after.WaitState == nil || after.Phase != assistantwire.TaskPhaseWaiting {
+		t.Fatalf("blocked report did not persist the wait: phase=%q wait=%+v", after.Phase, after.WaitState)
+	}
+
+	// Turn 2: the agent finishes and reports done with no phase/wait_state, as #31006 describes.
+	done := `{"kind":"done","text":"All work is finished."}`
+	if got := s.agentTool(ctx, a.MachineID, a.SessionID, "report_to_supervisor", json.RawMessage(done)); got.IsError {
+		t.Fatalf("done report: %+v", got)
+	}
+	after := todoNow(s, todo.ID)
+	if after.WaitState != nil {
+		t.Fatalf("a terminal done report kept the stale wait_state: %+v", after.WaitState)
+	}
+	if after.Phase == assistantwire.TaskPhaseWaiting {
+		t.Fatalf("a terminal done report kept phase waiting: %q", after.Phase)
+	}
+}
+
 func TestStageTaskRuntimeLandedDoesNotWaitForDeploy(t *testing.T) {
 	s, _, task := newSupervisedService(t)
 	ctx := t.Context()

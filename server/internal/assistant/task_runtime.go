@@ -68,13 +68,16 @@ func taskRuntimeWork(t Todo, lang i18n.Lang) *proto.WorkState {
 
 func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, session, kind string,
 	phase assistantwire.TaskPhase, wait *assistantwire.TaskWaitState, deliveryPR string, block *taskRuntimeBlock, at time.Time) error {
-	if phase == "" && deliveryPR == "" && block == nil && t.hasTaskRuntime() {
+	// A terminal done report without runtime fields must clear an earlier turn's waiting state: the agent may
+	// have been unblocked and finished in a later turn (#31006). Other omitted-field reports keep last state.
+	clearStaleWait := kind == upReportDone && phase == "" && wait == nil && block == nil && t.WaitState != nil
+	if phase == "" && deliveryPR == "" && block == nil && t.hasTaskRuntime() && !clearStaleWait {
 		return nil // reports omitting runtime fields leave the last explicit state in place
 	}
 	var initial assistantwire.TaskPhase
 	if phase == "" {
 		brief, _ := s.committedBriefOfTodo(t.ID)
-		if deliveryPR != "" || brief.WorkModeNow.Valid() {
+		if deliveryPR != "" || brief.WorkModeNow.Valid() || clearStaleWait {
 			switch kind {
 			case upReportProgress, upReportQuestion, upReportBlocked:
 				initial = assistantwire.TaskPhaseWorking
@@ -114,7 +117,7 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 			}
 			st.BlockedReport = block
 		}
-		if phase != "" || !wasStructured && initial != "" {
+		if phase != "" || clearStaleWait || !wasStructured && initial != "" {
 			p := phase
 			if p == "" {
 				p = initial
