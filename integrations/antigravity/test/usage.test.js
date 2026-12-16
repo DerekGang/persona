@@ -260,6 +260,35 @@ test('agy usage --json: empty buckets give no windows, malformed answers fail', 
   }
 })
 
+test('agy usage --json: pretty-printed multi-line JSON survives diagnostic lines around it', () => {
+  const pretty = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { buckets: [
+    { id: '3p-5h', window: '5h', remaining_fraction: 0.5 },
+  ] } } }, null, 2)
+  const answer = quotaFromUsageCli({ code: 0, stdout: `shell startup ok\n${pretty}\n`, stderr: '' })
+  assert.deepEqual(
+    usageAccountFromQuota(answer, cliAt).windows.map((w) => [w.label, w.used_percent]),
+    [['5h', 50]],
+  )
+
+  // Diagnostic output after the object, and whitespace before the closing brace line.
+  const withTrailing = quotaFromUsageCli({ code: 0, stdout: `${pretty}\nwarning: telemetry skipped\n`, stderr: '' })
+  assert.equal(withTrailing.response.buckets[0].remainingFraction, 0.5)
+
+  // A brace inside a JSON string must not confuse the span scan.
+  const withStringBrace = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { buckets: [
+    { id: '3p-5h', window: '5h', remaining_fraction: 0.25, note: 'a } b { c' },
+  ] } } }, null, 2)
+  assert.equal(quotaFromUsageCli({ code: 0, stdout: withStringBrace }).response.buckets[0].remainingFraction, 0.25)
+})
+
+test('agy usage --json: a pretty object with trailing non-whitespace on its last line is not a candidate', () => {
+  const pretty = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: {} } }, null, 2)
+  assert.throws(
+    () => quotaFromUsageCli({ code: 0, stdout: `${pretty} trailing-noise\n` }),
+    /gave no usage answer/,
+  )
+})
+
 test('agy before 1.5.22 is recognised as having no usage subcommand', () => {
   for (const answer of [
     { code: 2, stdout: '', stderr: 'error: unexpected argument "usage" found\n' },

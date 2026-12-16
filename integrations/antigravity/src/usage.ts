@@ -212,6 +212,58 @@ export function usageAccountFromQuota(
   };
 }
 
+// End of the JSON value starting at `start` (a column-0 `{`), or null when braces/strings do not balance.
+function matchJsonObjectEnd(text: string, start: number): number | null {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{" || ch === "[") {
+      stack.push(ch);
+    } else if (ch === "}" || ch === "]") {
+      const opener = stack.pop();
+      if ((ch === "}" && opener !== "{") || (ch === "]" && opener !== "[")) return null;
+      if (stack.length === 0 && ch === "}") return i + 1;
+    }
+  }
+  return null;
+}
+
+// Column-0 multi-line objects scanned from the last start line up (parity with server agyquota.Candidates).
+// A candidate is accepted only when optional horizontal whitespace precedes a newline or EOF.
+function multiLineObjectCandidates(out: string): string[] {
+  const lines = out.split("\n");
+  const lineStarts: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    lineStarts.push(offset);
+    offset += line.length + 1;
+  }
+  const candidates: string[] = [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    const start = lineStarts[i];
+    if (line === undefined || start === undefined) continue;
+    if (!line.startsWith("{") || line.trim().endsWith("}")) continue;
+    const end = matchJsonObjectEnd(out, start);
+    if (end === null) continue;
+    const rest = out.slice(end).replace(/^[ \t\r]+/, "");
+    if (rest.length === 0 || rest.startsWith("\n")) {
+      candidates.push(out.slice(start, end));
+    }
+  }
+  return candidates;
+}
+
 // `agy usage --json` as the native envelope; agy <1.5.22 fails with .unsupported.
 export function quotaFromUsageCli({ code, stdout = "", stderr = "" }: UsageCliRunResult): QuotaResponseEnvelope {
   let envelope: Record<string, unknown> | undefined;
@@ -223,6 +275,7 @@ export function quotaFromUsageCli({ code, stdout = "", stderr = "" }: UsageCliRu
       .reverse()
       .map((line) => line.trim())
       .filter((line) => line.startsWith("{")),
+    ...multiLineObjectCandidates(trimmed),
   ];
   for (const line of candidates) {
     try {
