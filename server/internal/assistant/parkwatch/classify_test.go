@@ -94,6 +94,18 @@ func TestChangedBaselineAndMatchHit(t *testing.T) {
 	}
 }
 
+func TestObserveMissingCommandExit127IsFailure(t *testing.T) {
+	// A missing shell command exits 127; the watch must never report a hit and the failure must stay visible so the
+	// consecutive-failure escalation can count it (issue #33764).
+	got := Observe("match_regex", 0, "", result(127, "sh: finished: command not found"), nil)
+	if got.Hit() || got.FailureCode() == "" {
+		t.Fatalf("exit 127 verdict = %+v, want a non-hit failure", got)
+	}
+	if !strings.Contains(got.FailureMessage(), "127") {
+		t.Fatalf("exit 127 failure should name the status: %q", got.FailureMessage())
+	}
+}
+
 func TestObserveFailureCodesAndSuccessReset(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

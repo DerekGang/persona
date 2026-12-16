@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"regexp"
@@ -52,6 +53,29 @@ func ValidateWatchPatterns(match string, matchAny []string, matchRegex string) (
 		return nil, fmt.Errorf("invalid watch match_regex %q: %w", matchRegex, err)
 	}
 	return re, nil
+}
+
+// MatchWatchRegex tests a compiled watch pattern against captured command output. The raw output is tried first so
+// patterns that already match keep their exact semantics, including patterns that deliberately require a trailing
+// newline. Ordinary CLI output ends with a line terminator that an unflagged RE2 $ does not cross, so a second pass
+// removes trailing CR/LF bytes; a third pass normalizes CRLF/CR to LF for (?m) anchors against CRLF output.
+func MatchWatchRegex(re *regexp.Regexp, output []byte) bool {
+	if re == nil {
+		return false
+	}
+	if re.Match(output) {
+		return true
+	}
+	trimmed := bytes.TrimRight(output, "\r\n")
+	if len(trimmed) < len(output) && re.Match(trimmed) {
+		return true
+	}
+	if bytes.IndexByte(output, '\r') >= 0 {
+		normalized := bytes.ReplaceAll(output, []byte("\r\n"), []byte("\n"))
+		normalized = bytes.ReplaceAll(normalized, []byte("\r"), []byte("\n"))
+		return re.Match(normalized)
+	}
+	return false
 }
 
 type RoutineCheckResult struct {
