@@ -79,7 +79,7 @@ describe("the Web shell boundary", () => {
     for (const code of [
       'import type { ModuleDescriptor, ShellLivePlace } from "../../core/module-host";',
       'import { moduleOn, useModuleStates } from "../../core/module-host";',
-      'import { useChatStageHost } from "../../core/ui-contracts";',
+      'import { useChatStageHost } from "../../core/chat-stage-context";',
       'createPortal(<VoiceStage className="wide" />, host);',
       'createRoot(pip.document.body);',
     ]) expect(await problems(file, code), code).toBe(0);
