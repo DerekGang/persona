@@ -1,9 +1,10 @@
-import { createContext, useContext } from "react";
-
 /** Containers where a module (such as a live call's video stage) can mount without touching the scroll area: above the
  *  chat transcript, and, on pages that have them, a column beside the conversation and a layer over it. The chat page
  *  draws those two beside its conversation, in `[data-chat-call]` around it (a module finds them from `host`), so the
- *  first screen carries no state for them. */
+ *  first screen carries no state for them.
+ *
+ *  This is the React-free headless contract (schema/core-paths.txt lists `web/src/core/ui-contracts` as headless). The
+ *  React context and `useChatStageHost` that bind it live in `core/chat-stage-context.ts`. */
 export interface ChatStageHost {
   host: HTMLDivElement | null;
   /** The column beside the conversation, as tall as it (empty: no column). Default: the page's `[data-chat-stage-side]`. */
@@ -20,9 +21,4 @@ export interface ChatStageHost {
   syncScroll?: () => void;
 }
 
-const DEFAULT_STAGE_HOST: ChatStageHost = { host: null, visible: true, compact: false };
-export const ChatStageContext = createContext<ChatStageHost>(DEFAULT_STAGE_HOST);
-
-export function useChatStageHost(): ChatStageHost {
-  return useContext(ChatStageContext);
-}
+export const DEFAULT_STAGE_HOST: ChatStageHost = { host: null, visible: true, compact: false };

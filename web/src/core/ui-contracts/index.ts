@@ -15,7 +15,7 @@ type Host<Role extends string, Region extends WebUIPlacementRegionID> = {
   [R in Region]: { readonly role: Role; readonly region: R };
 }[Region];
 
-export { useChatStageHost, type ChatStageHost } from "./chat-stage";
+export type { ChatStageHost } from "./chat-stage";
 export {
   registerPhoneTabBarView,
   getPhoneTabBarView,
