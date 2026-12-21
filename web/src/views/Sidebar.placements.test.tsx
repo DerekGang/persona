@@ -618,6 +618,51 @@ describe("sidebar placement pure projections", () => {
     expect(projectSidebarConversations(enabled, "regular", 5).rowDisplay.directionBadge).toBe(true);
     expect(projectSidebarConversations(enabled, "compact", 5).rowDisplay.directionBadge).toBe(false);
   });
+
+  it("keeps unadopted header actions when sidebar-conversations has a partial bucket", () => {
+    // compact_focus and single-setting edits write only the touched entries into
+    // core/navigation.sidebar-conversations, leaving conversation-display and
+    // conversation-create unadopted (absent from the bucket's entries).
+    const partial: PublicPlacements = {
+      ...makeSnapshot(),
+      effective: [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+          limit: 3,
+          entries: [
+            webEntry(NAV_CONVERSATION_STATUS_COUNTS, "hidden"),
+            webEntry(NAV_CONVERSATION_HOVER_CARD, "hidden"),
+            webEntry(NAV_CONVERSATION_VIEW_ALL, "hidden"),
+          ],
+        },
+      ],
+    };
+    const regular = projectSidebarConversations(partial, "regular", 5);
+    expect(regular.actions).toEqual([NAV_CONVERSATION_DISPLAY, NAV_CONVERSATION_CREATE]);
+    expect(regular.showDisplay).toBe(true);
+    expect(regular.showCreate).toBe(true);
+    expect(regular.showStatusCounts).toBe(false);
+    expect(regular.showHoverCard).toBe(false);
+    expect(regular.showViewAll).toBe(false);
+    expect(regular.recentLimit).toBe(3);
+
+    // An explicit hidden choice still removes the action.
+    const hidden: PublicPlacements = {
+      ...partial,
+      effective: [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+          entries: [webEntry(NAV_CONVERSATION_CREATE, "hidden")],
+        },
+      ],
+    };
+    const hiddenRegular = projectSidebarConversations(hidden, "regular", 5);
+    expect(hiddenRegular.actions).toEqual([NAV_CONVERSATION_DISPLAY]);
+    expect(hiddenRegular.showDisplay).toBe(true);
+    expect(hiddenRegular.showCreate).toBe(false);
+  });
 });
 
 describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {

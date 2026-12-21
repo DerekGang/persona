@@ -350,11 +350,20 @@ export function projectSidebarConversations(
       : { ...DEFAULT_SIDEBAR_CONVERSATIONS, recentLimit: defaultLimit };
   }
 
-  const visById = new Map<string, UIPlacementVisibility>();
+  let visById = new Map<string, UIPlacementVisibility>();
   for (const entry of bucket.entries ?? []) {
     if (!entry.binding?.hosts.includes("web") || !entry.visibility) continue;
     visById.set(entry.id, entry.visibility);
   }
+  // Unadopted header actions stay visible, matching sectionOrder, on(id) and
+  // projectSidebarAgents: keep each missing action in its shipped slot with the
+  // default pinned visibility.
+  const actionIds = new Set<string>(CONVERSATION_ACTION_IDS);
+  const actionOrder = orderPlacementGroup(CONVERSATION_ACTION_IDS, visById);
+  visById = new Map<string, UIPlacementVisibility>([
+    ...actionOrder.map((id): [string, UIPlacementVisibility] => [id, visById.get(id) ?? "pinned"]),
+    ...[...visById].filter(([id]) => !actionIds.has(id)),
+  ]);
   const actions = orderPlacementGroup(CONVERSATION_ACTION_IDS, visById)
     .filter((id) => visById.has(id) && visById.get(id) !== "hidden");
   const sectionOrder = orderPlacementGroup(CONVERSATION_SECTION_IDS, visById)
