@@ -340,34 +340,158 @@ def module_ids(server=SERVER):
     return sorted(manifests | builtin_module_ids(server))
 
 
-def _settings_opt_in_ids(server=SERVER):
-    """Built-in module ids declared default-off via settings.ModuleOptIns in assistant/settings/module_switch.go."""
-    path = Path(server) / "internal/assistant/settings/module_switch.go"
-    src = path.read_text(encoding="utf-8")
+def _go_string_consts(src):
+    """String constants declared in a Go file (const blocks, single consts and typed single consts)."""
     consts = {}
     for block in re.finditer(r"\bconst\s*\((.*?)\)", src, re.S):
-        for name, value in re.findall(r'\b([A-Za-z_]\w*)\s*=\s*"([a-z0-9-]+)"', block.group(1)):
+        for name, value in re.findall(r'\b([A-Za-z_]\w*)\s*(?:[A-Za-z_]\w*\s*)?=\s*"([a-z0-9-]+)"', block.group(1)):
             consts[name] = value
-    for name, value in re.findall(r'\bconst\s+([A-Za-z_]\w*)\s*=\s*"([a-z0-9-]+)"', src):
+    for name, value in re.findall(r'\bconst\s+([A-Za-z_]\w*)\s*(?:[A-Za-z_]\w*\s*)?=\s*"([a-z0-9-]+)"', src):
         consts[name] = value
-    body = re.search(
-        r"func ModuleOptIns\([^)]*\)\s*\[\]string\s*\{[^}]*append\(\[\]string\{([^}]*)\}\s*,\s*modapi\.OptInModules\(\)\.\.\.\)",
-        src,
-        re.S,
-    )
-    check(body, "no ModuleOptIns list in internal/assistant/settings/module_switch.go")
-    ids = set()
-    for raw in body.group(1).split(","):
-        token = raw.strip()
-        if not token:
-            continue
-        literal = re.fullmatch(r'"([a-z0-9-]+)"', token)
-        if literal:
-            ids.add(literal.group(1))
-        elif token in consts:
-            ids.add(consts[token])
+    return consts
+
+
+def _go_block(src, header):
+    """The balanced {...} block after the first match of header (which must end at its opening brace), or None."""
+    match = re.search(header, src, re.S)
+    if not match:
+        return None
+    start = match.end() - 1
+    depth = 0
+    for i in range(start, len(src)):
+        char = src[i]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start + 1:i]
+    return None
+
+
+def _go_args(call):
+    """Top-level comma-separated arguments of a Go call's argument list."""
+    args, depth, current = [], 0, []
+    for char in call:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        if char == "," and depth == 0:
+            args.append("".join(current).strip())
+            current = []
         else:
-            check(False, f"internal/assistant/settings/module_switch.go: unresolvable ModuleOptIns entry {token!r}")
+            current.append(char)
+    tail = "".join(current).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _go_calls(src, name):
+    """The argument lists of every name(...) call in src, with balanced parentheses."""
+    calls = []
+    for match in re.finditer(rf"\b{re.escape(name)}\(", src):
+        depth = 0
+        start = match.end()
+        for i in range(match.end() - 1, len(src)):
+            char = src[i]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    calls.append(_go_args(src[start:i]))
+                    break
+    return calls
+
+
+def _go_literal_entries(list_body):
+    """The top-level {...} entries of a []T{...} composite literal body."""
+    entries, depth, start = [], 0, None
+    for i, char in enumerate(list_body):
+        if char == "{":
+            depth += 1
+            if depth == 1:
+                start = i
+        elif char == "}":
+            if depth == 1 and start is not None:
+                entries.append(list_body[start:i + 1])
+                start = None
+            depth -= 1
+    return entries
+
+
+def _opt_in_id(token, consts, where):
+    literal = re.fullmatch(r'"([a-z0-9-]+)"', token)
+    if literal:
+        return literal.group(1)
+    if token in consts:
+        return consts[token]
+    check(False, f"{where}: unresolvable ModuleOptIns entry {token!r}")
+
+
+def _extension_alias_legacy_ids(server):
+    """The ids modapi.ExtensionAliases() marks LegacyOptIn: true (default-off switches kept after their program retires)."""
+    where = "internal/modapi/modapi.go"
+    path = Path(server) / where
+    check(path.exists(), f"no {where} for modapi.ExtensionAliases()")
+    src = path.read_text(encoding="utf-8")
+    consts = _go_string_consts(src)
+    body = _go_block(src, r"func ExtensionAliases\(\)\s*\[\]ExtensionModule\s*\{")
+    check(body, "no modapi.ExtensionAliases list in internal/modapi/modapi.go")
+    list_body = _go_block(body, r"\[\]ExtensionModule\s*\{")
+    check(list_body is not None, "no ExtensionAliases list in internal/modapi/modapi.go")
+    ids = set()
+    for entry in _go_literal_entries(list_body):
+        if not re.search(r"\bLegacyOptIn\s*:\s*true\b", entry):
+            continue
+        id_match = re.search(r'\bID\s*:\s*(?:"([a-z0-9-]+)"|([A-Za-z_]\w*))', entry)
+        check(id_match, f"{where}: ExtensionAliases entry without a resolvable ID: {entry!r}")
+        ids.add(id_match.group(1) if id_match.group(1) else _opt_in_id(id_match.group(2), consts, where))
+    return ids
+
+
+def _settings_opt_in_ids(server=SERVER):
+    """Built-in module ids declared default-off via settings.ModuleOptIns in assistant/settings/module_switch.go."""
+    where = "internal/assistant/settings/module_switch.go"
+    src = (Path(server) / where).read_text(encoding="utf-8")
+    consts = _go_string_consts(src)
+    body = _go_block(src, r"func ModuleOptIns\([^)]*\)\s*\[\]string\s*\{")
+    check(body, f"no ModuleOptIns list in {where}")
+    loop = re.search(r"for\s+_,\s*([A-Za-z_]\w*)\s*:=\s*range\s+modapi\.ExtensionAliases\(\)\s*\{", body)
+    loop_var = loop.group(1) if loop else None
+    loop_vars = set(re.findall(r"for\s+(?:_,\s*)?([A-Za-z_]\w*)\s*:=\s*range\b", body))
+    ids, found = set(), False
+    if loop:
+        loop_body = _go_block(body[loop.start():], r"for\s+_,\s*[A-Za-z_]\w*\s*:=\s*range\s+modapi\.ExtensionAliases\(\)\s*\{")
+        check(loop_body is not None and re.search(rf"if\s+{re.escape(loop_var)}\.LegacyOptIn\s*\{{", loop_body),
+              f"{where}: ExtensionAliases loop does not filter {loop_var}.LegacyOptIn")
+        ids.update(_extension_alias_legacy_ids(server))
+        found = True
+    for args in _go_calls(body, "append"):
+        if not args:
+            continue
+        target = args[0].strip()
+        inline = re.fullmatch(r"\[\]string\{(.*)\}", target, re.S)
+        if inline:
+            found = True
+            for raw in inline.group(1).split(","):
+                token = raw.strip()
+                if token:
+                    ids.add(_opt_in_id(token, consts, where))
+            continue
+        if not re.fullmatch(r"[A-Za-z_]\w*", target):
+            continue
+        for raw in args[1:]:
+            token = raw.strip()
+            if token == "modapi.OptInModules()..." or token in loop_vars:
+                continue
+            if loop and re.fullmatch(rf"string\(\s*{re.escape(loop_var)}\.ID\s*\)", token):
+                continue
+            ids.add(_opt_in_id(token, consts, where))
+            found = True
+    check(found, f"no ModuleOptIns list in {where}")
     return ids
 
 
