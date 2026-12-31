@@ -105,7 +105,8 @@ func (c *Component) auditLoop(ctx context.Context) {
 			next, err := c.auditTick(run, now)
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				// Provider errors may contain excerpts. ai.LogReason keeps the payload out of the log.
+				// Provider errors may contain excerpts, in an HTTP body or a stream error message alike. ai.LogReason
+				// keeps the payload out of the log.
 				c.host.Logf("rulebooks: audit unavailable, retrying at the next interval: %s", ai.LogReason(err))
 			}
 			timer.Reset(max(time.Minute, time.Until(next)))
