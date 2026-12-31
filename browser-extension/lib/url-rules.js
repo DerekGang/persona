@@ -123,27 +123,27 @@
     if (host.includes("*")) {
       if (!hasValidHostChars(host, false)) return null;
       const labels = host.replace(UNICODE_DOTS, ".").split(".");
-      const out = [];
+      const hostParts = [];
       for (const label of labels) {
         if (!label) {
-          out.push(label);
+          hostParts.push(label);
         } else if (label.includes("*")) {
           // A label mixing a wildcard with non-ASCII text cannot be punycoded as a
           // whole; reject it instead of keeping bytes that can never match.
           if (/[^\x00-\x7f]/.test(label) || !/^[a-zA-Z0-9_*-]+$/.test(label)) return null;
-          out.push(label);
+          hostParts.push(label);
         } else if (!/[^\x00-\x7f]/.test(label)) {
           if (!/^[a-zA-Z0-9_-]+$/.test(label)) return null;
-          out.push(label);
+          hostParts.push(label);
         } else {
           const normalized = parseHostThroughUrl(label, false);
           if (!normalized || normalized.includes(".") || normalized.includes("[") || normalized.includes(":")) {
             return null;
           }
-          out.push(normalized);
+          hostParts.push(normalized);
         }
       }
-      return out.join(".");
+      return hostParts.join(".");
     }
     if (!hasValidHostChars(host, false)) return null;
     return parseHostThroughUrl(host.replace(UNICODE_DOTS, "."), false);
