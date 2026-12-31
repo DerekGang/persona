@@ -79,6 +79,12 @@ func LogReason(err error) string {
 	if errors.As(err, &text) {
 		return withFailureLabel("ai: stream failure", text.code, text.event)
 	}
+	// A stream error whose code classifies as a limit is built before the failure types above; its message is the
+	// upstream's just the same (#51035).
+	var limit *streamLimit
+	if errors.As(err, &limit) {
+		return withFailureLabel("ai: stream failure", limit.code, limit.event)
+	}
 	return err.Error()
 }
 
