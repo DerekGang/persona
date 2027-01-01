@@ -129,12 +129,78 @@ type projectDigest struct {
 	Keywords   []string        `json:"keywords"`
 }
 
+// projectStarveAfter is how many cooldowns a project may wait without a rewrite before it goes ahead of
+// higher-relevance projects. Without it a project with relevance 0 (never rewritten, or locked: applyTags keeps its
+// relevance) and a lower-relevance one would never be picked while higher ones come due again every cooldown.
+const projectStarveAfter = 2
+
+// projectWaitStart is since when p has been waiting for a rewrite: its last rewrite, or for a project never rewritten
+// (whose first score is written by the rewrite itself) since it was created (its update when the creation time is
+// missing). A zero start is a project with no recorded time at all.
+func projectWaitStart(p *Project) time.Time {
+	if !p.RewrittenAt.IsZero() {
+		return p.RewrittenAt
+	}
+	if !p.Created.IsZero() {
+		return p.Created
+	}
+	return p.Updated
+}
+
+// projectStarved reports whether p has waited projectStarveAfter cooldowns (or more) since projectWaitStart (its
+// last rewrite, or for a never-rewritten project its creation, or its update when that is missing), so it goes ahead
+// of a project with a higher relevance that has only just come due. A cooldown of zero or less counts as
+// defaultProjectEvery. A project with no recorded time at all has waited longest and is starved at once.
+func projectStarved(p *Project, now time.Time, cooldown time.Duration) bool {
+	start := projectWaitStart(p)
+	if start.IsZero() {
+		return true
+	}
+	if cooldown <= 0 {
+		cooldown = defaultProjectEvery
+	}
+	return now.Sub(start) >= projectStarveAfter*cooldown
+}
+
+// projectRefreshBefore orders the dirty projects a round may rewrite: a refresh the owner or the assistant asked for
+// goes first; then starved projects (waiting projectStarveAfter cooldowns since their last rewrite, or for a project
+// never rewritten since it was created or updated, and at once when it records no time at all), the longest waiting
+// first; then the rest by relevance. Ties go by the oldest rewrite, creation and slug, so the order is deterministic.
+func projectRefreshBefore(a, b *Project, now time.Time, cooldown time.Duration) bool {
+	if a.RefreshAsked != b.RefreshAsked {
+		return a.RefreshAsked
+	}
+	as, bs := projectStarved(a, now, cooldown), projectStarved(b, now, cooldown)
+	if as != bs {
+		return as
+	}
+	if as {
+		if aw, bw := projectWaitStart(a), projectWaitStart(b); !aw.Equal(bw) {
+			return aw.Before(bw)
+		}
+	}
+	if a.Relevance != b.Relevance {
+		return a.Relevance > b.Relevance
+	}
+	if !a.RewrittenAt.Equal(b.RewrittenAt) {
+		return a.RewrittenAt.Before(b.RewrittenAt)
+	}
+	if !a.Created.Equal(b.Created) {
+		return a.Created.Before(b.Created)
+	}
+	return a.Slug < b.Slug
+}
+
 // RefreshProjects updates projects with news, including summaries when enabled. It returns the number refreshed
 // and makes at most max model calls, including failures. A project whose rewrite failed waits like a chat
 // whose compression failed (retryWait), so a model that keeps failing (2026-11-08: a model name the endpoint did not
 // serve, 404 every two minutes) does not cost a call and a log line every round. A project rewritten less than the
 // pacing's project_cooldown ago waits too, still dirty, so the news it gets meanwhile is one rewrite at the end of the
-// cooldown (pacing.go); one the owner or the assistant asked to refresh goes first. Only the knowledge base loop calls it.
+// cooldown (pacing.go); one the owner or the assistant asked to refresh goes first. A project that has waited
+// projectStarveAfter cooldowns without a rewrite (since its last rewrite, or for a never-rewritten project since its
+// creation or update; at once when it records no time at all) goes ahead of higher-relevance ones so none is starved
+// (projectRefreshBefore).
+// Only the knowledge base loop calls it.
 func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
 	if e.Model == nil {
 		return 0
@@ -153,64 +219,37 @@ func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
 		}
 	}
 	e.retries().projects.keep(live) // done, merged or gone in the meantime
-	oldestFirst := false
-	orderProjectRefreshes(dirty, oldestFirst)
+	sort.Slice(dirty, func(i, j int) bool {
+		return projectRefreshBefore(dirty[i], dirty[j], now, pace.projectEvery)
+	})
 	n, calls := 0, 0
-	for index := range dirty {
+	for _, p := range dirty {
 		if calls >= max || ctx.Err() != nil {
 			break
 		}
-		lastCall := max > 1 && calls == max-1
-		if lastCall && !oldestFirst && !dirty[index].RefreshAsked {
-			oldestFirst = true
-			orderProjectRefreshes(dirty[index:], oldestFirst)
-		}
-		project := dirty[index]
-		called, err := e.refreshProjectCall(ctx, project)
+		called, err := e.refreshProjectCall(ctx, p)
 		if called {
 			calls++
 		}
 		if err != nil {
 			if errors.Is(err, ErrReferenceOnly) {
-				e.retries().projects.clear(project.Slug)
-				e.logf("project %s: %v: skipped in-flight rewrite", project.Slug, err)
+				e.retries().projects.clear(p.Slug)
+				e.logf("project %s: %v: skipped in-flight rewrite", p.Slug, err)
 				continue
 			}
 			if deferred(ctx, err) { // the connection is held, no model, or the run ended: the rest wait (still dirty)
 				break
 			}
-			retry := e.retries().projects.fail(project.Slug, "")
-			e.logf("project %s: %v (failed %d time(s) in a row, next try in %s)", project.Slug, err, retry.failures, retryWait(retry.failures))
+			r := e.retries().projects.fail(p.Slug, "")
+			e.logf("project %s: %v (failed %d time(s) in a row, next try in %s)", p.Slug, err, r.failures, retryWait(r.failures))
 			continue
 		}
-		e.retries().projects.clear(project.Slug)
+		e.retries().projects.clear(p.Slug)
 		if called {
 			n++
 		}
 	}
 	return n
-}
-
-func orderProjectRefreshes(dirty []*Project, oldestFirst bool) {
-	since := func(project *Project) time.Time {
-		if project.RewrittenAt.IsZero() {
-			return project.Created
-		}
-		return project.RewrittenAt
-	}
-	sort.Slice(dirty, func(first, second int) bool {
-		left, right := dirty[first], dirty[second]
-		if left.RefreshAsked != right.RefreshAsked {
-			return left.RefreshAsked
-		}
-		if !oldestFirst && left.Relevance != right.Relevance {
-			return left.Relevance > right.Relevance
-		}
-		if order := since(left).Compare(since(right)); order != 0 {
-			return order < 0
-		}
-		return left.Slug < right.Slug
-	})
 }
 
 func (e *Engine) refreshProject(ctx context.Context, p *Project) error {
