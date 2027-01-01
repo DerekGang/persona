@@ -64,7 +64,7 @@ spec/
     minutes-wait/     what the minutes line says while the minutes wait for the final pass, with its progress, checked by the hub, iOS and web
     speakers-align/   speaker timeline numbering, overlap pairing, trimming, two-layer alignment, eligibility, stats and quality checks, checked by the hub (web and mock later)
     speakers-names/   speaker display-name four-row table (including also) and roster edit rules (naming, auto-merge, undo, no chains, clear), checked by the hub (web and mock later)
-    tool-names/       tool names, subjects and arguments in words, checked by Android (iOS later)
+    tool-names/       tool names, subjects, command lines and structured arguments; Android and native host replays
     sidebar-chats/    ordered directions, pins, chat groups, Waiting and Recent in the Persona sidebar
     background-fold/  which settled background rounds stay visible, why, and which item is marked
     session-search/   ranked runtime session hits from a query, a complete local snapshot and an explicit clock
@@ -83,6 +83,7 @@ spec/
     html-preview-reads/ which files beside an HTML page its preview reads with scripts and network on, checked by iOS and the web
     preview-rtc/      remote browser preview WebRTC signaling, reference fallback FSM model and rolling-upgrade cases, checked by the hub (Go)
     session-info/     exact /info read-only detail decoding and HTTP error classification across hub, web, Apple and Android
+    people-lookup-bounds/ 128-code-point people_lookup URI parsing, legacy bare-ID fallback and hub wire-rewriting bounds across hub (Go), web and Android
     tokens/           设计 token 的校验夹具（如该领域提供）
   tokens/             设计 token 的来源文件，见 D7
 ```
@@ -128,7 +129,7 @@ spec/
 | sync-driver | [README](fixtures/sync-driver/README.md): single-group socket, retry, cursor and lifecycle decisions derived from iOS and replayed against the pure Rust driver (#9783) |
 | cache-window | [README](fixtures/cache-window/README.md): iOS-derived chat tails, replayed by Rust, Kotlin/JNI and the ArkTS host |
 | stream-chunks | [README](fixtures/stream-chunks/README.md): the pure Rust projection of iOS `StreamChunks.split`, with source-cited Apple cases (#8607) |
-| tool-names | [README](fixtures/tool-names/README.md): a tool no table names in words ("GitHub · Create issue"), what its call is about, a shell's command line and its arguments as a key/value list, checked by Android; iOS's own tests hold the same cases until it reads them (#4339) |
+| tool-names | [README](fixtures/tool-names/README.md): eight checks for names, MCP labels and matching, subjects, shell commands and ordered argument rows. Android and the [Rust projection](../native/app-core/README.md#tool-call-presentation-52404), C11, host JNI and the ArkTS host replay the same 81 cases. The [native manifest](../native/app-core/tests/tool_names_manifest.json) pins names and order only. Swift is the reference; HarmonyOS's existing TypeScript reader covers three naming checks. |
 | fold-changes | [Changed files](fixtures/fold-changes/README.md): 13 cases for successful edits, ordered paths, line counts and clipping (#5157). Go and Web share these with the [Rust projection](../native/app-core/README.md#transcript-fold-summaries-52259), C11, host JNI and the ArkTS host. |
 | fold-sources | [Web sources](fixtures/fold-sources/README.md): 11 cases for opened pages, search results, clipping, titles and order (#9132). Go, Web, Rust, C11, host JNI and the ArkTS host read the same cases. The [native manifest](../native/app-core/tests/fold_summary_manifest.json) pins names and order for both summaries. |
 | reply-language | [README](fixtures/reply-language/README.md): the language a reply is written in as the hub reads it off its words (`text_lang`), and whether the web and the iPhone offer Translate under it in each interface language (#21695) |
@@ -161,6 +162,7 @@ spec/
 | agent-bots | [README](fixtures/agent-bots/README.md): the `bot` object of an Orca bot's row (#41188), a case for every status and for what is left out, checked by the server (Go) and iOS (Swift) |
 | bot-sessions | [README](fixtures/bot-sessions/README.md): an Orca bot's session row (`bot` on `Session`, `state`, `awaits_reply`, `unseen_result`, `asks`) for Home Chats and other bot chats vs the same row without `bot` (#42034), checked by the server (Go `fleetstate` and `proto`), Android (`WireFixturesTest`) and Web (`agent-bot.test.ts`) |
 | navigation | [README](fixtures/navigation/README.md): `/api/v1/navigation` `navigation_sidebar_visibility_v2` 跨端默认隐藏全部侧边栏页面（含内置页、`settings` 与扩展页）与 `sidebar_enabled` 显式开启/恢复默认契约（#44362、#44501），由服务端（Go `navprefs`）与 Web（`ui-placements-behavior-fixtures.test.ts`）重放验证 |
+| people-lookup-bounds | [README](fixtures/people-lookup-bounds/README.md): 128-code-point `people_lookup` URI parsing, astral and percent-encoded UTF-8 bounds, older-hub bare-ID fallback, and Hub `providerWireQuery` rewriting bounds (#51808), replayed by Go (`service_test.go`), Web (`person-refs.test.ts`, `people-lookup.test.tsx`), and Android (`PersonRefsTest.kt`, `PeopleLookupRepositoryTest.kt`) |
 | tokens | 见各自 [README](tokens/README.md)；校验夹具如放在 `fixtures/tokens/`，结构由该领域 README 说明 |
 
 ## 夹具约定

@@ -210,14 +210,40 @@ if program == 'npm' and args == ['run', 'build:development'] and pathlib.Path.cw
     pathlib.Path('dist').mkdir(); pathlib.Path('dist/index.html').write_text('fixture web')
 if program == 'node':
     if any(arg.endswith('typecheck.mjs') for arg in args):
+        role = 'typecheck'
+    elif any(arg.endswith('heap.mjs') for arg in args) and 'vite' in args:
+        role = 'vite'
+    else:
+        role = None
+    overlap_dir = os.environ.get('FIXTURE_OVERLAP_DIR')
+    directory = pathlib.Path(overlap_dir) if role and overlap_dir else None
+    started = time.monotonic() if directory is not None else None
+    if directory is not None:
+        # Rendezvous at entry: the peer only needs its marker, which is written before any work, so a serial run
+        # deadlocks here and fails instead of relying on wall-clock thresholds (#52574).
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / (role + '.ready')).write_text(str(os.getpid()), encoding='utf-8')
+        peer = 'vite' if role == 'typecheck' else 'typecheck'
+        deadline = time.monotonic() + 20
+        peer_ready = directory / (peer + '.ready')
+        while time.monotonic() < deadline and not peer_ready.exists():
+            time.sleep(0.01)
+        if not peer_ready.exists():
+            raise SystemExit(role + ' never observed ' + peer + ' running')
+    if role == 'typecheck':
         subprocess.check_call([sys.executable, '../scripts/privacy_check.py'])
         if os.environ.get('FIXTURE_TYPECHECK_SLEEP'):
             time.sleep(float(os.environ['FIXTURE_TYPECHECK_SLEEP']))
-    if any(arg.endswith('heap.mjs') for arg in args) and 'vite' in args:
+    if role == 'vite':
         pathlib.Path('dist').mkdir(exist_ok=True)
-        pathlib.Path('dist/index.html').write_text('fixture web')
+        pathlib.Path('dist/index.html').write_text('fixture web', encoding='utf-8')
         if os.environ.get('FIXTURE_VITE_SLEEP'):
             time.sleep(float(os.environ['FIXTURE_VITE_SLEEP']))
+    if directory is not None:
+        with open(directory / 'timings.jsonl', 'a', encoding='utf-8') as log:
+            log.write(json.dumps({'role': role, 'started': started,
+                                  'rendezvous': time.monotonic(),
+                                  'finished': time.monotonic()}) + '\\n')
     if os.environ.get('FIXTURE_NODE_SLEEP'):
         time.sleep(float(os.environ['FIXTURE_NODE_SLEEP']))
 if program == 'go' and args[0] == 'build':
@@ -503,11 +529,10 @@ if args == ['tool', 'dist', 'list']:
                 self.error = error
                 self.failed.set()
 
-        started = time.monotonic()
         with patch.object(webdev, "run_timed", side_effect=fake_run):
             webdev.run_web_build(self.root / "web", {}, webdev.ProcessRegistry(), FakePool(), parallel=True)
+        # The lock-protected peak concurrency is the deterministic overlap proof; no wall-clock bound.
         self.assertGreaterEqual(max_active, 2)
-        self.assertLess(time.monotonic() - started, 0.5)
 
     def test_early_go_waits_for_web_on_low_memory(self):
         root = self.root / "pool-low-memory"
@@ -623,15 +648,29 @@ if args == ['tool', 'dist', 'list']:
         work = self.root / "web-parallel"
         work.mkdir()
         commit = self.git("rev-parse", "HEAD")
-        started = time.monotonic()
+        overlap_dir = self.root / "overlap"
         with patch.object(webdev, "physical_memory_bytes", return_value=32 * 1024 ** 3), \
                 patch.dict(os.environ, {
-                    "FIXTURE_TYPECHECK_SLEEP": "1", "FIXTURE_VITE_SLEEP": "1"}):
+                    "FIXTURE_TYPECHECK_SLEEP": "1", "FIXTURE_VITE_SLEEP": "1",
+                    "FIXTURE_OVERLAP_DIR": str(overlap_dir)}):
             webdev.build({
                 "platforms": [], "work": str(work), "candidate": {"commit": commit},
                 "version": "web-dev-fixture", "build": 202611130001, "platform": "linux-amd64",
             }, webdev.Progress("building"))
-        self.assertLess(time.monotonic() - started, 1.8)
+        # The fixture processes rendezvous through their ready markers and record monotonic intervals.
+        # Both markers and the overlapping intervals prove real concurrency without a wall-clock total.
+        records = {}
+        for line in (overlap_dir / "timings.jsonl").read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            records[record["role"]] = record
+        self.assertEqual(set(records), {"typecheck", "vite"})
+        typecheck = records["typecheck"]
+        vite = records["vite"]
+        self.assertLess(max(typecheck["started"], vite["started"]),
+                        min(typecheck["finished"], vite["finished"]),
+                        "typecheck and vite ran sequentially, not concurrently")
+        self.assertTrue((overlap_dir / "typecheck.ready").is_file())
+        self.assertTrue((overlap_dir / "vite.ready").is_file())
 
     def test_process_registry_terminates_child_group(self):
         process = subprocess.Popen(
@@ -705,6 +744,8 @@ if args == ['tool', 'dist', 'list']:
         binary.write_bytes(b"fixture installed program")
         database = self.root / "database.json"
         database.write_text('{"messages":["synthetic history"]}')
+        # Pin the legacy codec for tests that inspect gzip headers directly.
+        self.tool("zstd", "raise SystemExit(1)\n")
         self.env_db = patch.dict(os.environ, {"FIXTURE_DB":str(database)})
         self.env_db.start()
         self.addCleanup(self.env_db.stop)
@@ -745,7 +786,8 @@ if args == ['tool', 'dist', 'list']:
             progress = webdev.Progress("backing_up", events.append)
             progress.step("archive_files")
             archive = self.root / "files.tar.gz"
-            webdev.archive_history(webdev.HistoryScope((root,)), {root / "skip"}, archive, progress)
+            with gzip.open(archive, "wb") as output:
+                webdev.archive_history(webdev.HistoryScope((root,)), {root / "skip"}, output, progress, threading.Event())
         first = next(event for event in events if "bytes_total" in event)
         self.assertEqual((first["bytes_done"], first["bytes_total"], first["item_total"]), (0, 2 * 1024 * 1024, 2))
         self.assertTrue(any(0 < event.get("percent", 0) < 100 and event["bytes_per_second"] > 0 for event in events))
@@ -783,7 +825,7 @@ if args == ['tool', 'dist', 'list']:
         old_size = 1000
         new_size = 3000
 
-        def old_dump(target, env, progress, before):
+        def old_dump(target, env, progress, before, compression, check_archive):
             target.write_bytes(b"x" * old_size)
             return old_size
 
@@ -815,7 +857,7 @@ if args == ['tool', 'dist', 'list']:
 
         events = []
 
-        def growing_dump(target, env, progress, before):
+        def growing_dump(target, env, progress, before, compression, check_archive):
             progress.update(force=True, bytes_done=before + old_size // 2)
             progress.update(force=True, bytes_done=before + new_size)
             target.write_bytes(b"x" * new_size)
@@ -843,7 +885,7 @@ if args == ['tool', 'dist', 'list']:
         events = []
         sizes = iter((100, 200))
 
-        def dump(target, env, progress, before):
+        def dump(target, env, progress, before, compression, check_archive):
             size = next(sizes)
             progress.update(force=True, bytes_done=before + size)
             target.write_bytes(b"x" * size)
@@ -970,7 +1012,8 @@ pathlib.Path({str(resumed)!r}).touch()
                     if phase == "quiesce":
                         request["config"]["backup"]["quiesce"] = [self.tool("pause-block", f"import pathlib,os\npathlib.Path({str(paused)!r}).touch()\nos.execv({blocker!r},[{blocker!r}])\n")]
                     elif phase != "resume":
-                        self.tool("pg_dump", Path(blocker).read_text().split("\n", 1)[1])
+                        self.tool("pg_dump", "import sys\nif '--schema-only' in sys.argv: sys.exit(0)\n" +
+                                  Path(blocker).read_text().split("\n", 1)[1])
                     request.update(operation="backup", result=str(self.root/"result.json"))
                     with subprocess.Popen([sys.executable, str(ROOT/"server/internal/update/webdev.py")],
                                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1025,6 +1068,156 @@ pathlib.Path({str(resumed)!r}).touch()
                         except ProcessLookupError:
                             pass
                     self.root = previous_root
+
+    def test_retention_reads_only_inventory_and_keeps_unowned_or_changed_snapshots(self):
+        request = self.history_fixture()
+        store = Path(request["runtime"]) / "update/development-backups"
+        protected = [store / webdev.snapshot(request)["id"]]
+        valid = store / webdev.snapshot(request)["id"]
+        request["config"]["backup"]["retain"] = 1
+
+        def copy():
+            path = store / f"snapshot-{len(protected):020d}-aaaaaaaaaaaa"
+            shutil.copytree(valid, path)
+            manifest = json.loads((path / "manifest.json").read_text())
+            manifest["id"] = path.name
+            (path / "manifest.json").write_text(json.dumps(manifest))
+            protected.append(path)
+            return path
+
+        (copy() / "user-file").touch()
+        ambiguous = copy()
+        manifest = json.loads((ambiguous / "manifest.json").read_text())
+        manifest["files"]["files.tar.zst"] = manifest["files"]["files.tar.gz"]
+        (ambiguous / "manifest.json").write_text(json.dumps(manifest))
+        with self.assertRaises(ValueError):
+            webdev.read_manifest(ambiguous)
+        (copy() / "database-0.dump").unlink()
+        (copy() / "manifest.json").write_text("{")
+        (copy() / "files.tar.gz").write_bytes(b"")
+        linked = copy() / "files.tar.gz"
+        linked.unlink()
+        linked.symlink_to(self.root / "database.json")
+        foreign = copy() / "manifest.json"
+        foreign.write_text(json.dumps(dict(json.loads(foreign.read_text()), owner="other")))
+        changed = protected[0] / "files.tar.gz"
+        # Exercise a same-length change after publication, not just missing files.
+        changed.write_bytes(bytes(changed.stat().st_size))
+        with patch.object(webdev, "verify", wraps=webdev.verify) as verify, \
+                patch.object(webdev, "digest", wraps=webdev.digest) as digest, \
+                patch.object(webdev, "history_members", wraps=webdev.history_members) as read_tar:
+            receipt = webdev.snapshot(request)
+        self.assertEqual(receipt["pruned"], [valid.name])
+        self.assertEqual(receipt["retained"], 1)
+        self.assertTrue(all(p.is_dir() for p in protected))
+        self.assertTrue(linked.is_symlink())
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[0].name, receipt["id"])
+        read_tar.assert_called_once()
+        hashed = [c.args[0] for c in digest.call_args_list]
+        self.assertEqual({p.parent.name for p in hashed}, {receipt["id"]})
+        for name in ("files.tar.gz", "program-personad.gz"):
+            self.assertEqual(sum(p.name == name for p in hashed), 1)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            webdev.verify(changed.parent)
+
+    def test_parallel_capture_failure_model(self):
+        # Each real child waits for its peer. Serial capture hits the deadline.
+        # Both groups must be gone before the resume hook can touch live data.
+        request = self.history_fixture()
+        # The compressor reads one byte, leaving the tar writer blocked on a full pipe.
+        (Path(request["runtime"]) / "data/block").write_bytes(bytes(2 * 1024 * 1024))
+        store = Path(request["runtime"]) / "update/development-backups"
+        for failure, code, step in (("pg_dump", 17, "database_dump"), ("zstd", 19, "archive_files"),
+                                    ("interrupt", None, "database_dump")):
+            with self.subTest(failed=failure):
+                work = self.root / failure
+                work.mkdir()
+                for program, other in (("pg_dump", "zstd"), ("zstd", "pg_dump")):
+                    self.tool(program, f"""import os,pathlib,signal,sys,time
+root = pathlib.Path({str(work)!r})
+if '--schema-only' in sys.argv:
+    assert '--compress=zstd:1' in sys.argv
+    sys.exit(0)
+if {program == "zstd"!r}:
+    assert '-1' in sys.argv and '-T6' in sys.argv
+    if not sys.stdin.buffer.read(1): sys.exit(0)
+else:
+    assert '--compress=zstd:1' in sys.argv
+(root / {program!r}).write_text(str(os.getpid()))
+deadline = time.monotonic() + 6
+while time.monotonic() < deadline:
+    if (root / {other!r}).exists():
+        if {program == failure!r}: sys.exit({code})
+        if {program == 'zstd' and failure == 'interrupt'!r}:
+            os.kill(os.getppid(), signal.SIGTERM)
+            signal.pause()
+    time.sleep(.01)
+sys.exit(42)
+""")
+                request["config"]["backup"]["resume"] = [self.tool("resume", f"""import os,pathlib
+root = pathlib.Path({str(work)!r})
+for name in ('pg_dump', 'zstd'):
+    try: os.killpg(int((root / name).read_text()), 0)
+    except ProcessLookupError: continue
+    raise SystemExit(41)
+(root / 'resumed').touch()
+""")]
+                with (work / "events").open("w+") as events:
+                    request.update(operation="backup", result=str(work / "result"), progress_fd=events.fileno())
+                    result = subprocess.run([sys.executable, webdev.__file__], input=json.dumps(request),
+                                            text=True, capture_output=True, pass_fds=(events.fileno(),), timeout=15)
+                    self.assertNotEqual(result.returncode, 0)
+                    events.seek(0)
+                    self.assertEqual(json.loads(events.readlines()[-1])["step"], step)
+                expected = {"reason": "command", "exit_code": code} if code else {"reason": "interrupted"}
+                self.assertEqual(json.loads((work / "failure.json").read_text()), expected)
+                self.assertTrue((work / "resumed").exists())
+                self.assertEqual([p.name for p in store.iterdir()], [".lock"])
+
+    def test_unsupported_compression_uses_gzip_once(self):
+        request = self.history_fixture()
+        calls = self.root / "dump-args"
+        self.tool("pg_dump", f"""import pathlib,sys
+with open({str(calls)!r}, 'a') as log: print(' '.join(sys.argv[1:]), file=log)
+if '--compress=zstd:1' in sys.argv: sys.exit(1)
+pathlib.Path(sys.argv[-1]).write_bytes(b'PGDMP fixture')
+""")
+        receipt = webdev.snapshot(request)
+        probe, real = calls.read_text().splitlines()
+        self.assertIn("--schema-only", probe)
+        self.assertIn("--compress=1", real)
+        path = Path(request["runtime"]) / "update/development-backups" / receipt["id"]
+        self.assertIn("files.tar.gz", webdev.verify(path)["files"])
+
+    @unittest.skipUnless(shutil.which("zstd"), "needs the zstd CLI")
+    def test_zstd_history_browse_extract_and_frame_integrity(self):
+        request = self.history_fixture()
+        (self.bin / "zstd").unlink()
+        runtime = Path(request["runtime"])
+        payload = os.urandom(2 * 1024 * 1024 + 3)
+        (runtime / "data/block").write_bytes(payload)
+        (runtime / "data/link").symlink_to("block")
+        events = []
+        receipt = webdev.snapshot(request, webdev.Progress("backing_up", events.append))
+        path = runtime / "update/development-backups" / receipt["id"]
+        artifact = path / "files.tar.zst"
+        self.assertEqual(artifact.read_bytes()[:4], bytes.fromhex("28b52ffd"))
+        steps = [e["step_index"] for e in events]
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual([e for e in events if e["step"] == "archive_files"][-1]["percent"], 100)
+        tree = webdev.backup_entries(dict(request, backup_id=path.name, path="data"))
+        self.assertIn("block", [entry["name"] for entry in tree["entries"]])
+        dest = self.root / "restored"
+        webdev.extract_history(path, dest)
+        self.assertEqual((dest / "root-0/data/link").read_bytes(), payload)
+        self.assertEqual((dest / "root-0/data/history.txt").read_text(), "synthetic history")
+        manifest = webdev.read_manifest(path)
+        artifact.write_bytes(artifact.read_bytes()[:-1])
+        manifest["files"][artifact.name] = webdev.digest(artifact)
+        (path / "manifest.json").write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "invalid history archive"):
+            webdev.verify(path)
 
     def test_three_verified_snapshots_and_failure_retention(self):
         request = self.history_fixture()
