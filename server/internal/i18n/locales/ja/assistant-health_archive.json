@@ -1,4 +1,5 @@
 {
+  "export_too_large": "サンプル履歴が大きすぎるため、一度にダウンロードできません。/api/v1/assistant/health/history/samples?limit=200 でページごとに取得してください。元の after（既定値は 0）と types の条件を引き継ぎ、各ページの next を次の after に指定して、has_more が false になるまで繰り返してください。",
   "forbidden": "この認証情報ではヘルス記録アーカイブを読んだり変更したりできません。",
   "invalid_query": "カーソル、種類、期間、件数（1〜2000）を確認して、もう一度お試しください。",
   "unavailable": "ヘルス記録アーカイブは現在利用できません。しばらくしてからお試しください。"

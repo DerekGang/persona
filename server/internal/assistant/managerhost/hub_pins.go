@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -406,6 +407,8 @@ func FinishLogicalError(err error, dispatched, sideEffect bool) error {
 	return &cp
 }
 
+const sampleExportBodyLimit = (bus.MaxMessage - 64*1024) / 4 * 3
+
 // ServeRelayedHTTP executes a hub-relayed HTTPRequest against handler s and records the HTTPResponse. In the trace
 // the hub's call carried it is a span (telemetry.Relayed, #38442), named by its route once a route answers it.
 func ServeRelayedHTTP(ctx context.Context, s http.Handler, p assistantwire.HTTPRequest, withLang func(*http.Request) *http.Request, fallback func(context.Context) i18n.Lang) (assistantwire.HTTPResponse, error) {
@@ -436,13 +439,25 @@ func ServeRelayedHTTP(ctx context.Context, s http.Handler, p assistantwire.HTTPR
 		}
 		return ""
 	}}
+	sampleExport := r.Method+" "+r.URL.Path == assistantwire.RouteHealthHistorySamplesExport
+	if sampleExport && !p.AcceptBodyGzip {
+		w.limit = sampleExportBodyLimit
+	}
 	s.ServeHTTP(w, r)
 	telemetry.RelayedRoute(ctx, r.Pattern)
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	done(w.status)
-	return assistantwire.HTTPResponse{ShareAuthority: w.shareAuthority, AssistantShareAuthority: w.assistantShareAuthority, Status: w.status, Header: w.header, Body: w.body.Bytes()}.WithBodyGzip(p.AcceptBodyGzip), nil
+	reply := assistantwire.HTTPResponse{ShareAuthority: w.shareAuthority, AssistantShareAuthority: w.assistantShareAuthority, Status: w.status, Header: w.header, Body: w.body.Bytes()}.WithBodyGzip(p.AcceptBodyGzip)
+	if sampleExport && reply.Status == http.StatusOK && (w.overflow || len(reply.Body) > sampleExportBodyLimit) {
+		failure := &relayedRecorder{header: http.Header{}, lang: w.lang}
+		failure.header.Set("Cache-Control", "no-store")
+		failure.header.Set("X-Content-Type-Options", "nosniff")
+		apierr.WriteCode(failure, http.StatusRequestEntityTooLarge, "health_samples_export_too_large", i18n.Err("assistant-health_archive.export_too_large"))
+		reply = assistantwire.HTTPResponse{Status: failure.status, Header: failure.header, Body: failure.body.Bytes()}
+	}
+	done(reply.Status)
+	return reply, nil
 }
 
 type relayedRecorder struct {
@@ -451,6 +466,8 @@ type relayedRecorder struct {
 	header                  http.Header
 	status                  int
 	body                    bytes.Buffer
+	limit                   int
+	overflow                bool
 	lang                    func() i18n.Lang
 }
 
@@ -469,6 +486,10 @@ func (w *relayedRecorder) Grow(n int)          { w.body.Grow(n) }
 func (w *relayedRecorder) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
+	}
+	if w.limit > 0 && w.status == http.StatusOK && (w.overflow || len(p) > w.limit-w.body.Len()) {
+		w.overflow = true
+		return 0, io.ErrShortWrite
 	}
 	return w.body.Write(p)
 }
