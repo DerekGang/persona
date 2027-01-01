@@ -407,7 +407,7 @@ func FinishLogicalError(err error, dispatched, sideEffect bool) error {
 	return &cp
 }
 
-const sampleExportBodyLimit = (bus.MaxMessage - 64*1024) / 4 * 3
+const sampleResponseBodyLimit = (bus.MaxMessage - 64*1024) / 4 * 3
 
 // ServeRelayedHTTP executes a hub-relayed HTTPRequest against handler s and records the HTTPResponse. In the trace
 // the hub's call carried it is a span (telemetry.Relayed, #38442), named by its route once a route answers it.
@@ -439,9 +439,10 @@ func ServeRelayedHTTP(ctx context.Context, s http.Handler, p assistantwire.HTTPR
 		}
 		return ""
 	}}
-	sampleExport := r.Method+" "+r.URL.Path == assistantwire.RouteHealthHistorySamplesExport
-	if sampleExport && !p.AcceptBodyGzip {
-		w.limit = sampleExportBodyLimit
+	route := r.Method + " " + r.URL.Path
+	sampleResponse := route == assistantwire.RouteHealthHistorySamplesExport || route == assistantwire.RouteHealthHistorySamples
+	if sampleResponse && !p.AcceptBodyGzip {
+		w.limit = sampleResponseBodyLimit
 	}
 	s.ServeHTTP(w, r)
 	telemetry.RelayedRoute(ctx, r.Pattern)
@@ -449,11 +450,15 @@ func ServeRelayedHTTP(ctx context.Context, s http.Handler, p assistantwire.HTTPR
 		w.status = http.StatusOK
 	}
 	reply := assistantwire.HTTPResponse{ShareAuthority: w.shareAuthority, AssistantShareAuthority: w.assistantShareAuthority, Status: w.status, Header: w.header, Body: w.body.Bytes()}.WithBodyGzip(p.AcceptBodyGzip)
-	if sampleExport && reply.Status == http.StatusOK && (w.overflow || len(reply.Body) > sampleExportBodyLimit) {
+	if sampleResponse && reply.Status == http.StatusOK && (w.overflow || len(reply.Body) > sampleResponseBodyLimit) {
 		failure := &relayedRecorder{header: http.Header{}, lang: w.lang}
 		failure.header.Set("Cache-Control", "no-store")
 		failure.header.Set("X-Content-Type-Options", "nosniff")
-		apierr.WriteCode(failure, http.StatusRequestEntityTooLarge, "health_samples_export_too_large", i18n.Err("assistant-health_archive.export_too_large"))
+		if route == assistantwire.RouteHealthHistorySamples {
+			apierr.WriteCode(failure, http.StatusRequestEntityTooLarge, "health_samples_page_too_large", i18n.Err("assistant-health_archive.page_too_large"))
+		} else {
+			apierr.WriteCode(failure, http.StatusRequestEntityTooLarge, "health_samples_export_too_large", i18n.Err("assistant-health_archive.export_too_large"))
+		}
 		reply = assistantwire.HTTPResponse{Status: failure.status, Header: failure.header, Body: failure.body.Bytes()}
 	}
 	done(reply.Status)
