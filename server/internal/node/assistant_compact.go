@@ -12,6 +12,7 @@ import (
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/nodeclient"
@@ -134,8 +135,8 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		if err := nodeassistant.CheckCompactRestart(onlyRunning, warmOverflowHealed); err != nil {
 			return err
 		}
-		if n.transcriptPath(id) == "" {
-			return refusal("gone", "\u8fd9\u4e2a\u5bf9\u8bdd\u7684\u8bb0\u5f55\u5df2\u7ecf\u4e0d\u5728\u4e86", nil)
+		if n.TranscriptPath(id) == "" {
+			return sessionexec.Refusal("gone", "\u8fd9\u4e2a\u5bf9\u8bdd\u7684\u8bb0\u5f55\u5df2\u7ecf\u4e0d\u5728\u4e86", nil)
 		}
 		if err := n.awaitStateLoaded(ctx); err != nil {
 			return err
@@ -284,7 +285,7 @@ func (c plainCLI) compactDir(_, cwd string, _ record.View, isGuest, isRoom bool)
 	return cwd, nil
 }
 func (plainCLI) mendForCompact(string) (emptied, nothingLeft bool) { return false, false }
-func (c plainCLI) goesOn(id string) bool                           { return c.n.transcriptPath(id) != "" }
+func (c plainCLI) goesOn(id string) bool                           { return c.n.TranscriptPath(id) != "" }
 
 func (claudeCLI) isolatesVisitors() bool { return true }
 func (c claudeCLI) compactWindow(launcher string, _, now int) int {
@@ -341,7 +342,7 @@ func (n *Node) handoffReference(id string) (string, string) {
 			}
 		}
 		if nodeclient.ValidSessionID(native) || runtimeSessionID(id) {
-			path = n.transcriptPath(id)
+			path = n.TranscriptPath(id)
 		}
 	}
 	return nodeassistant.HandoffReference(native, path)
@@ -352,7 +353,7 @@ func (n *Node) assistantHandoff(ctx context.Context, id string, skipBackground, 
 		if !nodeclient.ValidSessionID(id) {
 			return assistant.Handoff{}, errors.New("invalid session id")
 		}
-		return nodeassistant.FileHandoff(n, id, n.transcriptPath(id), skipBackground, summaryOnly)
+		return nodeassistant.FileHandoff(n, id, n.TranscriptPath(id), skipBackground, summaryOnly)
 	}
 	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
@@ -361,7 +362,7 @@ func (n *Node) assistantHandoff(ctx context.Context, id string, skipBackground, 
 		return assistant.Handoff{}, err
 	}
 	if host == nil {
-		return assistant.Handoff{}, refusal("gone", "The runtime conversation history is unavailable.", nil)
+		return assistant.Handoff{}, sessionexec.Refusal("gone", "The runtime conversation history is unavailable.", nil)
 	}
 	items, err := nodeassistant.ReadHandoffItems(ctx, host.peer, id, summaryOnly)
 	if err != nil {
