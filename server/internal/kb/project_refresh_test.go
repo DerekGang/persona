@@ -72,14 +72,55 @@ func TestRefreshProjectsReservesOnlyDueAutomaticWork(test *testing.T) {
 	}
 }
 
+func TestRefreshProjectsSingleCallKeepsRelevance(test *testing.T) {
+	start := pacingStart()
+	engine, _, _ := refreshQueueFixture(test, start, []Project{
+		{Slug: "popular", Created: start, Tagging: Tagging{Relevance: 95}},
+		{Slug: "waiting", Created: start.Add(-24 * time.Hour)},
+	})
+	if engine.RefreshProjects(test.Context(), 1) != 1 || mustProject(test, engine, "popular").Dirty {
+		test.Fatal("a single call should still go to the most relevant project")
+	}
+}
+
+func TestRefreshProjectsKeepsOldestSlotAfterReuse(test *testing.T) {
+	start := pacingStart()
+	engine, clock, model := refreshQueueFixture(test, start, []Project{
+		{Slug: "unchanged", Created: start},
+		{Slug: "busy-a", Created: start.Add(48 * time.Hour), Tagging: Tagging{Relevance: 95}},
+		{Slug: "busy-b", Created: start.Add(48 * time.Hour), Tagging: Tagging{Relevance: 95}},
+		{Slug: "waiting", Created: start.Add(time.Hour)},
+	})
+	if err := engine.refreshProject(test.Context(), mustProject(test, engine, "unchanged")); err != nil {
+		test.Fatal(err)
+	}
+	clock.advance(72 * time.Hour)
+	unchanged := mustProject(test, engine, "unchanged")
+	unchanged.markDirty()
+	if err := engine.Store.PutProject(unchanged); err != nil {
+		test.Fatal(err)
+	}
+	if got := engine.RefreshProjects(test.Context(), 2); got != 2 {
+		test.Fatalf("refreshed %d projects, want 2", got)
+	}
+	if reused := mustProject(test, engine, "unchanged"); reused.Dirty || !reused.RewrittenAt.Equal(start) {
+		test.Fatal("unchanged summary was not reused")
+	}
+	if mustProject(test, engine, "waiting").Dirty {
+		test.Fatal("reusing an unchanged summary displaced the oldest project needing a call")
+	}
+	if _, calls, _, _ := model.counts(); calls != 3 {
+		test.Fatalf("got %d model calls, want one initial and two in the next round", calls)
+	}
+}
+
 func TestProjectRefreshOrderRapid(test *testing.T) {
 	rapid.Check(test, func(trial *rapid.T) {
 		count := rapid.IntRange(1, 15).Draw(trial, "projects")
-		limit := rapid.IntRange(0, count+1).Draw(trial, "limit")
+		oldestFirst := rapid.Bool().Draw(trial, "oldest first")
 		projects := make([]*Project, count)
 		asked := 0
-		var oldest *Project
-		var longestWait int
+		waits := make(map[*Project]int, count)
 		for index := range projects {
 			project := &Project{Slug: fmt.Sprintf("project-%02d", index)}
 			project.Relevance = rapid.IntRange(0, 3).Draw(trial, "relevance")
@@ -91,39 +132,34 @@ func TestProjectRefreshOrderRapid(test *testing.T) {
 				project.Created = project.Created.AddDate(0, -1, 0)
 			}
 			projects[index] = project
+			waits[project] = wait
 			if project.RefreshAsked {
 				asked++
-			} else if wait > longestWait {
-				oldest, longestWait = project, wait
 			}
 		}
 		reversed := slices.Clone(projects)
 		slices.Reverse(reversed)
-		orderProjectRefreshes(projects, limit)
-		orderProjectRefreshes(reversed, limit)
+		orderProjectRefreshes(projects, oldestFirst)
+		orderProjectRefreshes(reversed, oldestFirst)
 		if !slices.Equal(projects, reversed) {
 			trial.Fatal("order depends on store iteration")
 		}
-		reserve := limit >= 2 && limit < count && asked < limit
-		if reserve && !slices.Contains(projects[:limit], oldest) {
-			trial.Fatalf("oldest automatic project %s missed a slot", oldest.Slug)
-		}
-		seen := make(map[*Project]bool, count)
 		for index, project := range projects {
-			if seen[project] {
-				trial.Fatalf("duplicate project %s", project.Slug)
-			}
-			seen[project] = true
 			if project.RefreshAsked != (index < asked) {
 				trial.Fatal("automatic refresh overtook an explicit request")
 			}
-		}
-		if reserve && projects[limit-1] == oldest {
-			projects = slices.Delete(projects, limit-1, limit)
-		}
-		for index := 1; index < len(projects); index++ {
-			if index != asked && projects[index].Relevance > projects[index-1].Relevance {
-				trial.Fatal("relevance order changed outside the reserved slot")
+			if index == 0 || index == asked {
+				continue
+			}
+			previous := projects[index-1]
+			if !oldestFirst && previous.Relevance != project.Relevance {
+				if previous.Relevance < project.Relevance {
+					trial.Fatal("lower relevance went first")
+				}
+				continue
+			}
+			if waits[previous] < waits[project] || waits[previous] == waits[project] && previous.Slug >= project.Slug {
+				trial.Fatal("expected longest wait first, then slug")
 			}
 		}
 	})

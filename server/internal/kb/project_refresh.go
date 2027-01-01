@@ -153,30 +153,37 @@ func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
 		}
 	}
 	e.retries().projects.keep(live) // done, merged or gone in the meantime
-	orderProjectRefreshes(dirty, max)
+	oldestFirst := false
+	orderProjectRefreshes(dirty, oldestFirst)
 	n, calls := 0, 0
-	for _, p := range dirty {
+	for index := range dirty {
 		if calls >= max || ctx.Err() != nil {
 			break
 		}
-		called, err := e.refreshProjectCall(ctx, p)
+		lastCall := max > 1 && calls == max-1
+		if lastCall && !oldestFirst && !dirty[index].RefreshAsked {
+			oldestFirst = true
+			orderProjectRefreshes(dirty[index:], oldestFirst)
+		}
+		project := dirty[index]
+		called, err := e.refreshProjectCall(ctx, project)
 		if called {
 			calls++
 		}
 		if err != nil {
 			if errors.Is(err, ErrReferenceOnly) {
-				e.retries().projects.clear(p.Slug)
-				e.logf("project %s: %v: skipped in-flight rewrite", p.Slug, err)
+				e.retries().projects.clear(project.Slug)
+				e.logf("project %s: %v: skipped in-flight rewrite", project.Slug, err)
 				continue
 			}
 			if deferred(ctx, err) { // the connection is held, no model, or the run ended: the rest wait (still dirty)
 				break
 			}
-			r := e.retries().projects.fail(p.Slug, "")
-			e.logf("project %s: %v (failed %d time(s) in a row, next try in %s)", p.Slug, err, r.failures, retryWait(r.failures))
+			retry := e.retries().projects.fail(project.Slug, "")
+			e.logf("project %s: %v (failed %d time(s) in a row, next try in %s)", project.Slug, err, retry.failures, retryWait(retry.failures))
 			continue
 		}
-		e.retries().projects.clear(p.Slug)
+		e.retries().projects.clear(project.Slug)
 		if called {
 			n++
 		}
@@ -184,43 +191,26 @@ func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
 	return n
 }
 
-func orderProjectRefreshes(dirty []*Project, limit int) {
+func orderProjectRefreshes(dirty []*Project, oldestFirst bool) {
 	since := func(project *Project) time.Time {
 		if project.RewrittenAt.IsZero() {
 			return project.Created
 		}
 		return project.RewrittenAt
 	}
-	older := func(left, right *Project) bool {
-		if order := since(left).Compare(since(right)); order != 0 {
-			return order < 0
-		}
-		return left.Slug < right.Slug
-	}
 	sort.Slice(dirty, func(first, second int) bool {
 		left, right := dirty[first], dirty[second]
 		if left.RefreshAsked != right.RefreshAsked {
 			return left.RefreshAsked
 		}
-		if left.Relevance != right.Relevance {
+		if !oldestFirst && left.Relevance != right.Relevance {
 			return left.Relevance > right.Relevance
 		}
-		return older(left, right)
-	})
-	if limit < 2 || len(dirty) <= limit || dirty[limit-1].RefreshAsked {
-		return
-	}
-	oldest := limit - 1
-	for index, project := range dirty {
-		if !project.RefreshAsked && older(project, dirty[oldest]) {
-			oldest = index
+		if order := since(left).Compare(since(right)); order != 0 {
+			return order < 0
 		}
-	}
-	if oldest >= limit {
-		waiting := dirty[oldest]
-		copy(dirty[limit:oldest+1], dirty[limit-1:oldest])
-		dirty[limit-1] = waiting
-	}
+		return left.Slug < right.Slug
+	})
 }
 
 func (e *Engine) refreshProject(ctx context.Context, p *Project) error {
