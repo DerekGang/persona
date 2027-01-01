@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	pushapp "github.com/nwverse/persona/server/internal/hub/push/app"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -159,7 +159,7 @@ func (h *Hub) quiesceGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if h.drQuarantined() {
+		if h.admin.dr.Quarantined() {
 			writeErrCode(w, http.StatusServiceUnavailable, h.admin.dr.ErrorCode(), errors.New("hub is in disaster-recovery quarantine safe mode"))
 			return
 		}
@@ -178,7 +178,7 @@ func (h *Hub) quiesceGate(next http.Handler) http.Handler {
 
 // developmentQuiesceWait bounds waiting for an in-flight write or the
 // manager's shutdown; a snapshot never waits forever on a stuck handler.
-const developmentQuiesceWait = 2 * time.Minute
+const developmentQuiesceWait = updateprogram.DevelopmentQuiesceWait
 
 // pauseDevelopmentWriters stops the hub's own writers for a snapshot: request
 // writes first (so no new work is accepted), then the built-in manager and the
@@ -209,7 +209,7 @@ func (h *Hub) resumeDevelopmentWriters() {
 	h.resumeExtReportSave()
 	h.wakeHelloWriters()
 	h.wakePhoneWrites()
-	h.scheduleDeviceSessionFinishes()
+	h.deviceFinishes.Schedule(h.deviceSessionWriter())
 	h.lockTests.wake()
 	h.resumeMachineEntries()
 	h.resumePushWriters()

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -28,21 +29,21 @@ func TestHubOnlyUpdateNeverFetchesOrInstallsNodePackages(t *testing.T) {
 	}
 	nodes := filepath.Join(t.TempDir(), "absent-nodes")
 	t.Setenv("PERSONA_NODE_BINARIES", nodes)
-	if _, err := h.upd.check(context.Background()); err != nil {
+	if _, err := h.upd.Check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.upd.begin(context.Background(), false); err != nil {
+	if err := h.upd.Begin(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	waitForUpdate(t, h.upd, "Hub-only restart", func() bool { return len(execs()) == 1 })
 	var pending update.Pending
-	if ok, err := update.Load(update.PendingPath(h.upd.dir), &pending); !ok || err != nil {
+	if ok, err := update.Load(update.PendingPath(h.upd.Dir), &pending); !ok || err != nil {
 		t.Fatalf("pending %v %v", ok, err)
 	}
 	if pending.Nodes != "" {
 		t.Fatalf("staged nodes: %s", pending.Nodes)
 	}
-	h.upd.updateNodes(update.Pending{Nodes: t.TempDir(), FromVersion: pending.FromVersion})
+	h.upd.UpdateNodes(update.Pending{Nodes: t.TempDir(), FromVersion: pending.FromVersion})
 	if _, err := os.Stat(nodes); !os.IsNotExist(err) {
 		t.Fatalf("node directory recreated: %v", err)
 	}
@@ -60,7 +61,7 @@ func TestUpdaterReadsPrivateFileSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.build.UpdateURL = "file://" + dir
-	if _, err := h.upd.check(context.Background()); err != nil {
+	if _, err := h.upd.Check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -110,7 +111,7 @@ func TestUpdateBusyIgnoresDisplayMirrorCards(t *testing.T) {
 	unwaited := proto.Interaction{ID: "ix_main_later", MachineID: "box", SessionID: "main", Kind: proto.IxQuestion,
 		ToolName: "ask_user", Resumable: true, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(2 * time.Hour)}
 	origin, mirror := mirrorPairForTest("ix_remote_permission")
-	h.takeFleetInteractions([]proto.Interaction{unwaited, origin, mirror})
+	h.takeFleetInteractionsFrom(assistantwire.AssistantID, []proto.Interaction{unwaited, origin, mirror})
 	if busy := h.updateBusy(); len(busy) != 0 {
 		t.Fatalf("a display copy alone made Main block a hub-only update: %+v", busy)
 	}
@@ -145,7 +146,7 @@ func TestUpdateDoesNotWaitForUnwaitedCards(t *testing.T) {
 		{"its terminal blocked", conv(1, proto.StatusBlocked), []proto.Interaction{question("ix_later1", true)}, true},
 	} {
 		setSessions(m, c.sess)
-		h.takeFleetInteractions(c.cards)
+		h.takeFleetInteractionsFrom(assistantwire.AssistantID, c.cards)
 		if allowed := h.verifyIdleRoster(true) == nil; allowed == c.busy {
 			t.Errorf("%s: final release allowed=%t", c.name, allowed)
 		}
@@ -239,21 +240,21 @@ func TestUpdateWaitingIdleProjectionClearsOrNowSkipsRoster(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newPublisher(t, "v2-202611021700", 202611021700)
 			h, m, _, execs := updatingHub(t, p, "release")
-			h.upd.idleEvery = 10 * time.Millisecond
-			h.upd.manualIdle = 30 * time.Second
+			h.upd.IdleEvery = 10 * time.Millisecond
+			h.upd.ManualIdle = 30 * time.Second
 			m.info.Protocol = nodeproto.Version
 			m.info.Capabilities = []string{nodeproto.NativeIdle, nodeproto.SessionHost}
 			setSessions(m, proto.Session{SessionID: "gate-task", Status: proto.StatusWorking})
 
 			ctx := context.Background()
-			if _, err := h.upd.check(ctx); err != nil {
+			if _, err := h.upd.Check(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.upd.begin(ctx, false); err != nil {
+			if err := h.upd.Begin(ctx, false); err != nil {
 				t.Fatal(err)
 			}
 			waitForUpdate(t, h.upd, "the projected gate blocker", func() bool {
-				v := h.upd.view()
+				v := h.upd.View()
 				return v.State == "waiting_idle" && len(v.Busy) == 1 && v.Busy[0].SessionID == "gate-task"
 			})
 			if len(execs()) != 0 {
@@ -261,14 +262,14 @@ func TestUpdateWaitingIdleProjectionClearsOrNowSkipsRoster(t *testing.T) {
 			}
 
 			if forceNow {
-				if err := h.upd.begin(ctx, true); err != nil {
+				if err := h.upd.Begin(ctx, true); err != nil {
 					t.Fatalf("request update now: %v", err)
 				}
 			} else {
 				setSessions(m) // the next native roster check can pass
 			}
 			waitForUpdate(t, h.upd, "switch after idle or explicit now", func() bool {
-				return len(execs()) == 1 && len(h.upd.view().Busy) == 0
+				return len(execs()) == 1 && len(h.upd.View().Busy) == 0
 			})
 		})
 	}
@@ -279,15 +280,15 @@ func TestUpdateWaitingIdleProjectionClearsOrNowSkipsRoster(t *testing.T) {
 func TestUpdateWaitCeilingAppliesToAutomaticUpdates(t *testing.T) {
 	p := newPublisher(t, "v2-202611021700", 202611021700)
 	h, m, _, execs := updatingHub(t, p, "release")
-	h.upd.manualIdle, h.upd.idleEvery = 100*time.Millisecond, 10*time.Millisecond
+	h.upd.ManualIdle, h.upd.IdleEvery = 100*time.Millisecond, 10*time.Millisecond
 	setSessions(m, proto.Session{SessionID: "forever", Status: proto.StatusWorking})
 	ctx := context.Background()
-	if _, err := h.upd.check(ctx); err != nil {
+	if _, err := h.upd.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	go h.upd.install(ctx, true)
+	go h.upd.Install(ctx, true)
 	waitFor(t, "automatic update gives up at the ceiling", func() bool {
-		v := h.upd.view()
+		v := h.upd.View()
 		return v.State == "failed" && v.Error != ""
 	})
 	if n := len(execs()); n != 0 {

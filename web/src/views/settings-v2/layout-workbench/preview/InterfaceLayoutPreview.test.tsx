@@ -13,12 +13,13 @@ import {
 import { COMPOSER_ACTIONS_ENTRY_IDS } from "../../../chat/composer-actions-placements";
 import {
   CONVERSATION_FILES, CONVERSATION_FIND, CONVERSATION_HEADER_REGION, CONVERSATION_LOCATE_IN_SIDEBAR,
-  CONVERSATION_NEW_CHAT, CONVERSATION_SESSION_OVERVIEW, CONVERSATION_SHARE, CONVERSATION_TASKS,
+CONVERSATION_SESSION_OVERVIEW, CONVERSATION_SHARE, CONVERSATION_TASKS,
   conversationHeaderPlacementBinding, projectConversationHeaderPlacements, resolveConversationHeaderPlacements,
   type PlacementID,
 } from "../../../chat/conversation-header-placements";
 import {
   NAV_CONVERSATION_CREATE as create, NAV_CONVERSATION_DISPLAY as display,
+  NAV_CONVERSATION_DIRECTION_TODO_TREE as directionTree,
   NAV_CONVERSATION_PINNED_SECTION as pinned, NAV_CONVERSATION_TAG_GROUPS as tags,
   NAV_CONVERSATION_WAITING_SECTION as waiting, NAV_CONVERSATION_RECENT_SECTION as recent,
   SIDEBAR_CONVERSATIONS_REGION, projectSidebarConversations, sidebarConversationsPlacementBinding,
@@ -84,6 +85,11 @@ function renderChat(
   return { snapshot, onSelectItem };
 }
 
+const RELEASED_HIDDEN = new Set([
+  "core/navigation.conversation-row-machine", "core/navigation.conversation-create-direction", "core/navigation.conversation-status-counts",
+  "core/navigation.conversation-row-direction-badge", "core/navigation.conversation-row-origin", directionTree,
+]);
+
 describe("sidebar conversation placement fidelity", () => {
   const all = Object.keys(sidebarConversationsPlacementBinding.entries);
   const region_id = uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION);
@@ -118,12 +124,22 @@ describe("sidebar conversation placement fidelity", () => {
     const { regionsById } = withNavigationPreferences(regions, [], false);
     const rows = regionsById.get(region_id)!.items;
     const runtime = projectSidebarConversations(snapshot, "regular");
+    expect(runtime.showDirectionTodoTree).toBe(adopted.includes(directionTree));
     expect(runtime.actions).toEqual(hidden.length ? [display] : order.length ? [create, display] : [display, create]);
     expect(runtime.sectionOrder).toEqual(sections);
     expect(rows.filter(({ source }) => source === "adoptable").map(({ item }) => item.id))
       .toEqual(all.filter((id) => !adopted.includes(id)));
+    // Unadopted entries released hidden
+    // stay hidden per WEB_UI_PLACEMENTS_RELEASED even when the test recommendation lists them pinned.
     expect(rows.filter(({ visibility }) => visibility !== "hidden").map(({ item }) => item.id)).toEqual([
-      "protected/sidebar.main-chat", ...runtime.actions, ...all.slice(2, 5), ...runtime.sectionOrder, ...all.slice(9),
+      "protected/sidebar.main-chat",
+      ...runtime.actions,
+      ...all.slice(2, 5).filter((id) => adopted.includes(id) || !RELEASED_HIDDEN.has(id)),
+      ...runtime.sectionOrder,
+      ...all.slice(9).filter((id) =>
+        adopted.includes(id) ||
+        !RELEASED_HIDDEN.has(id),
+      ),
     ]);
 
     act(() => root.render(
@@ -280,7 +296,7 @@ describe("chat placement fidelity", () => {
     const header = host.querySelector<HTMLElement>('[data-testid="uil-preview-chat-header"]')!;
     const offered = ids.filter((id) => factor === "regular" || id !== "core/conversation.locate-in-sidebar");
     const live = resolveConversationHeaderPlacements(width, offered.map((id) => ({ id, onSelect: vi.fn() })),
-      projectConversationHeaderPlacements(snapshot.layout, snapshot.recommendation));
+      projectConversationHeaderPlacements(snapshot.layout, snapshot.recommendation), factor);
     expect(header.dataset.headerExposedIds).toBe(live.toolbar.map((action) => action.key).join(","));
     expect(header.dataset.headerOverflowIds).toBe(live.overflow.map((action) => action.key).join(","));
     expect(header.querySelector('[data-ui-placement="protected/header.more"] button')).not.toBeNull();
@@ -365,7 +381,6 @@ describe("chat placement fidelity", () => {
       CONVERSATION_LOCATE_IN_SIDEBAR,
       CONVERSATION_SESSION_OVERVIEW,
       CONVERSATION_TASKS,
-      CONVERSATION_NEW_CHAT,
       CONVERSATION_SHARE,
       CONVERSATION_FIND,
       "core/conversation.knowledge",
@@ -380,9 +395,7 @@ describe("chat placement fidelity", () => {
       "core/conversation.new-main",
       "core/conversation.pin",
       "core/conversation.mute",
-      "core/conversation.git",
       "core/conversation.review-changes",
-      "core/conversation.copy-session-id",
       "core/conversation.delete",
       "core/conversation.move-direction",
       "core/conversation.background-activity",
@@ -393,12 +406,16 @@ describe("chat placement fidelity", () => {
     await act(async () => more.click());
     const menuRows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     const headerCatalogItems = WORKBENCH_REGIONS.find((r) => r.id === CONVERSATION_HEADER_REGION)!.items;
-    const expectedMenuLabels = expectedOverflowOrder.map((id) =>
-      t(headerCatalogItems.find((item) => item.id === id)!.titleKey),
-    );
-    expect(menuRows.map((row) => row.textContent)).toEqual(expectedMenuLabels);
+    // The menu groups its rows as the real header menu does: Compact, New topic, Clear and New main chat share one row.
+    const inContextRow = new Set<string>(["compact", "new-segment", "clear", "new-main"].map((id) => `core/conversation.${id}`));
+    const ownRows = expectedOverflowOrder.filter((id) => !inContextRow.has(id))
+      .map((id) => t(headerCatalogItems.find((item) => item.id === id)!.titleKey));
+    const labels = menuRows.map((row) => row.textContent);
+    expect([...labels].sort()).toEqual([...ownRows, t("assistant-assistantchat.context_menu")].sort());
+    expect(labels[0]).toBe(t("settings-ui-layout.item_header_share"));
+    expect(labels.at(-1)).toBe(t("settings-ui-layout.item_header_delete"));
     await act(async () => menuRows[0]!.click());
-    expect(onSelectItem).toHaveBeenCalledWith(CONVERSATION_HEADER_REGION, CONVERSATION_LOCATE_IN_SIDEBAR, more);
+    expect(onSelectItem).toHaveBeenCalledWith(CONVERSATION_HEADER_REGION, CONVERSATION_SHARE, more);
   });
 
   it.each(["core/composer.model", "core/composer.permission-mode"])("offers %s only through + with all other actions hidden", async (control) => {

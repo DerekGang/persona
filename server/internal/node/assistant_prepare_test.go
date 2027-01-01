@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
@@ -65,7 +66,7 @@ func TestAssistantPreparePerDirectory(t *testing.T) {
 				release()
 				wantPath := n.assistantBin(cwd) + string(os.PathListSeparator) + os.Getenv("PATH")
 				if secgate.OpGuardActive(n.dir) {
-					wantPath = n.assistantBin(cwd) + string(os.PathListSeparator) + prependPathList(os.Getenv("PATH"), secgate.OpGuardBinDir(n.dir))
+					wantPath = n.assistantBin(cwd) + string(os.PathListSeparator) + secgate.PrependPathList(os.Getenv("PATH"), secgate.OpGuardBinDir(n.dir))
 				}
 				if !slices.Contains(env, "PERSONA_ASSISTANT_BIN="+n.assistantBin(cwd)) ||
 					!slices.Contains(env, "PATH="+wantPath) {
@@ -116,7 +117,7 @@ func TestAssistantPrepareScopesSkillConsumers(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	old := assistantskills.Requires
-	assistantskills.Requires = map[string]string{"persona-office": "example"}
+	assistantskills.Requires = map[string]string{"persona-views": "example"}
 	t.Cleanup(func() { assistantskills.Requires = old })
 	n, _ := testNode(t)
 	n.dir, n.bin, n.logger = t.TempDir(), "/opt/example/personad", log.New(io.Discard, "", 0)
@@ -125,7 +126,7 @@ func TestAssistantPrepareScopesSkillConsumers(t *testing.T) {
 	for _, cwd := range []string{first, second} {
 		checkSkill := func(root string) {
 			t.Helper()
-			_, err := os.Stat(filepath.Join(cwd, root, "skills", "persona-office", "SKILL.md"))
+			_, err := os.Stat(filepath.Join(cwd, root, "skills", "persona-views", "SKILL.md"))
 			if cwd == first && err != nil || cwd == second && !os.IsNotExist(err) {
 				t.Fatalf("skill presence for %s/%s: %v", cwd, root, err)
 			}
@@ -146,8 +147,8 @@ func TestAssistantPrepareScopesSkillConsumers(t *testing.T) {
 			t.Fatal(err)
 		}
 		skills := out.(map[string]any)["skills"].([]assistantskills.Skill)
-		hasOffice := slices.ContainsFunc(skills, func(s assistantskills.Skill) bool { return s.Name == "persona-office" })
-		if hasOffice != (cwd == "" || cwd == first) {
+		hasSkill := slices.ContainsFunc(skills, func(s assistantskills.Skill) bool { return s.Name == "persona-views" })
+		if hasSkill != (cwd == "" || cwd == first) {
 			t.Fatalf("skills.list for %q: %v", cwd, skills)
 		}
 	}
@@ -221,7 +222,7 @@ func TestSkillsListPreparedDirectoryFallback(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	old := assistantskills.Requires
-	assistantskills.Requires = map[string]string{"persona-office": "example"}
+	assistantskills.Requires = map[string]string{"persona-views": "example"}
 	t.Cleanup(func() { assistantskills.Requires = old })
 	const defaultDir = ".persona/assistant"
 	const otherDir = ".persona/managers/other/assistant"
@@ -255,7 +256,7 @@ func TestSkillsListPreparedDirectoryFallback(t *testing.T) {
 			}
 			params := map[string]any{}
 			if tc.cwd != "" {
-				params["cwd"] = n.assistantDirOf(tc.cwd)
+				params["cwd"] = assistantguest.AssistantDirOf(n.dir, n.home, tc.cwd)
 			}
 			raw, _ := json.Marshal(params)
 			out, err := n.handle(context.Background(), "skills.list", raw)
@@ -263,8 +264,8 @@ func TestSkillsListPreparedDirectoryFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			skills := out.(map[string]any)["skills"].([]assistantskills.Skill)
-			hasOffice := slices.ContainsFunc(skills, func(s assistantskills.Skill) bool { return s.Name == "persona-office" })
-			if hasOffice != tc.want {
+			hasViews := slices.ContainsFunc(skills, func(s assistantskills.Skill) bool { return s.Name == "persona-views" })
+			if hasViews != tc.want {
 				t.Fatalf("skills.list: %v, want connector skill present: %v", skills, tc.want)
 			}
 		})

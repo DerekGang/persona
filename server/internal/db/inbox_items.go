@@ -15,7 +15,7 @@ import (
 const putInboxItemSQL = `INSERT INTO inbox_items (id, data, updated_at, done_at) VALUES ($1, $2, $3, $4)
 	ON CONFLICT (id) DO UPDATE SET data = $2, updated_at = $3, done_at = $4`
 
-// PutInboxItem stores one inbox item (the manager's inbox, assistant/inbox.go, owns the JSON). data is stored as json,
+// PutInboxItem stores one inbox item (the manager's inbox, assistant/inbox/record, owns the JSON). data is stored as json,
 // the bytes as written (0471: every reader unmarshals them). NUL bytes and \u0000 / \U0000 escapes in JSON string
 // values are stripped before writing (preserving literal \\u0000 and normal fields) because Postgres computes the
 // source column from data and rejects U+0000 with SQLSTATE 22P05. Invalid JSON and NUL in object keys are still
@@ -86,6 +86,13 @@ func (d *DB) PutConversationInboxItems(ctx context.Context, machine, session str
 // deleteInboxSourceSQL finds a source's rows through inbox_items_source: source is the item's, kept by Postgres (0471),
 // so the delete reads no document. data->>'source' read every row's JSON (the done ones kept as history included).
 const deleteInboxSourceSQL = `DELETE FROM inbox_items WHERE id = ANY($1) OR source = $2 RETURNING id`
+
+// HasInboxSource checks both active and historical Inbox rows after deletion.
+func (d *DB) HasInboxSource(ctx context.Context, source string) (bool, error) {
+	var found bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM inbox_items WHERE source=$1)`, source).Scan(&found)
+	return found, err
+}
 
 // DeleteInboxSource removes a source's inbox items for good (the user deleted its data): ids (the items the manager
 // holds) and every other row whose item has that source, the done ones kept as history included. It returns the ids
@@ -197,11 +204,33 @@ func (d *DB) LarkxPeerUserForChat(ctx context.Context, chatID string) (string, b
 	return "", false, nil
 }
 
+// storedInboxSourcesSQL steps through inbox_items_source one distinct source at a time: a probe for each source, not a
+// read of every retained item.
+const storedInboxSourcesSQL = `WITH RECURSIVE s(source) AS (
+		(SELECT source FROM inbox_items WHERE source IS NOT NULL ORDER BY source LIMIT 1)
+		UNION ALL
+		SELECT n.source FROM s CROSS JOIN LATERAL (
+			SELECT i.source FROM inbox_items i WHERE i.source > s.source ORDER BY i.source LIMIT 1) n
+	) SELECT source FROM s ORDER BY source`
+
+// storedInboxSourceLabelsSQL steps through the partial index inbox_items_source_label the same way.
+const storedInboxSourceLabelsSQL = `WITH RECURSIVE l(label, source) AS (
+		(SELECT data->>'source_label', source FROM inbox_items
+			WHERE (data->>'source_label') <> '' AND source IS NOT NULL
+			ORDER BY data->>'source_label', source LIMIT 1)
+		UNION ALL
+		SELECT n.label, n.source FROM l CROSS JOIN LATERAL (
+			SELECT i.data->>'source_label' AS label, i.source FROM inbox_items i
+			WHERE (i.data->>'source_label') <> '' AND i.source IS NOT NULL
+				AND (i.data->>'source_label', i.source) > (l.label, l.source)
+			ORDER BY i.data->>'source_label', i.source LIMIT 1) n
+	) SELECT source, label FROM l`
+
 // StoredInboxSources lists the distinct source ids of every retained item, open and completed. The source index lets
 // Postgres answer without decoding item JSON or returning every history row; the assistant turns the ids into its
 // typed source-presence projection.
 func (d *DB) StoredInboxSources(ctx context.Context) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `SELECT DISTINCT source FROM inbox_items WHERE source IS NOT NULL ORDER BY source`)
+	rows, err := d.pool.Query(ctx, storedInboxSourcesSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -215,8 +244,7 @@ type InboxSourceLabel struct {
 }
 
 func (d *DB) StoredInboxSourceLabels(ctx context.Context) ([]InboxSourceLabel, error) {
-	rows, err := d.pool.Query(ctx, `SELECT DISTINCT source, data->>'source_label' FROM inbox_items
-		WHERE (data->>'source_label') <> '' AND source IS NOT NULL`)
+	rows, err := d.pool.Query(ctx, storedInboxSourceLabelsSQL)
 	if err != nil {
 		return nil, err
 	}

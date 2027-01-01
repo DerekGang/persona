@@ -354,6 +354,10 @@ type AssistantEntry struct {
 	// It is assembly-only provenance for the delivery journal and is never part
 	// of the ledger wire (the custom marshal and json tag both omit it).
 	MemoryExtension string `json:"-"`
+	// MemoryDomain is the structured domain carried by a memory-source entry
+	// (such as "work", "life", "health", "general"). Assembly-only provenance,
+	// never part of the ledger wire.
+	MemoryDomain string `json:"-"`
 }
 
 // MarshalJSON keeps the ledger entry's original wire bytes: every field in
@@ -459,10 +463,11 @@ func (e *AssistantEntry) unmarshalJSON(data []byte, strict bool) error {
 		return err
 	}
 	*e = AssistantEntry(a)
-	// The cheap prefilter skips the token scan for the common case with no
-	// null anywhere; the helper only inspects top-level keys, so a null nested
-	// in another field never clears the deadline.
-	if bytes.Contains(data, []byte("null")) && assistantEntryExpiresAtNull(data) {
+	// The token scan only matters while a deadline is set: an entry without one
+	// stores "expires_at": null, which has nothing to clear. The helper only
+	// inspects top-level keys, so a null nested in another field never clears
+	// the deadline.
+	if e.ExpiresAt != (time.Time{}) && bytes.Contains(data, []byte("null")) && assistantEntryExpiresAtNull(data) {
 		e.ExpiresAt = time.Time{}
 	}
 	return nil

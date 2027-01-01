@@ -112,6 +112,8 @@ internal data class AgentsPageState(
     val includeHidden: Boolean = false,
     /** The Bots section above the list; built atomically with the list while reusing cached list projections on display-only bot updates. */
     val bots: AgentBotsSection? = null,
+    /** The section's bots that wait for the user, whichever quick filter is on: the Needs you filter counts and keeps them. */
+    val waitingBots: List<persona.core.contracts.api.AgentBot> = emptyList(),
     /** Whether the Bots section is enabled on this screen (#42034). */
     val botsShown: Boolean = false,
     /** The computers whose bots the section leaves out (another assistant's, another hub group's); null where the list has no such section. */
@@ -186,6 +188,9 @@ internal class AgentsViewModel(
     }
     private val bots = botService?.let { AgentBotsState(it) }
     private val botsShownFlow = MutableStateFlow(initialBotsShown)
+    /** The bots the page follows, none while it does not show them: a kept list may be old. */
+    internal val followedBots: Flow<List<AgentBot>> = bots?.let { state -> combine(state.all, botsShownFlow) { all, shown -> if (shown) all else emptyList() } } ?: flowOf(emptyList())
+    internal val reopeningChats: Flow<Set<SessionKey>> = bots?.reopening ?: flowOf(emptySet())
     fun setBotsShown(shown: Boolean) {
         if (botsShownFlow.value == shown) return
         previous = null
@@ -229,9 +234,9 @@ internal class AgentsViewModel(
         // The space page reads only the Orca rows ([repositoryRows] false): it has no repository grouping.
         combine(repository.machines.map { machines ->
             val paseo = if (repositoryRows) machines.filter { "paseo" in hosts(it) } else emptyList()
-            // Orca computers too, for their worktrees' actions (#17054); they add no repository rows.
+            // Reading pins and project groups does not depend on worktree management support.
             paseo.map { it.id to it.online } to
-                machines.filter { ORCA_KIND in hosts(it) && it !in paseo && service.worktrees != null }.map { it.id to it.online }
+                machines.filter { ORCA_KIND in hosts(it) && it !in paseo && (repositoryRows || service.worktrees != null) }.map { it.id to it.online }
         }.distinctUntilChanged(), workspaceRefresh) { machines, _ -> machines }.collectLatest { (machines, orca) ->
             while (true) {
                 workspaceCatalog.refresh(service, machines, orca)
@@ -240,7 +245,7 @@ internal class AgentsViewModel(
         }
     }
 
-    /** The computers' Orca worktrees from the catalog (#17054), for the worktree actions; never part of the list's grouping. */
+    /** The unfiltered catalog for the worktree actions, including ambiguous or unavailable targets. */
     internal val orcaWorkspaces get() = workspaceCatalog.orcaRows
 
     /** Keeps the Bots section current; called like [watchWorkspaceCatalog], only while the section is on screen's list. */
@@ -424,7 +429,8 @@ internal class AgentsViewModel(
             }.distinctBy { it.key }
             emit(hits)
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.combine(botService?.orcaOnly ?: flowOf(OrcaOnly()), List<Session>::inOrcaOnly) // the answer stays while the query does, also over a block
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val botsPageInputs: Flow<BotsPageInputs> = bots?.let { state ->
         combine(state.snapshot, botsShownFlow, ::BotsPageInputs)
     } ?: flowOf(BotsPageInputs())
@@ -515,7 +521,7 @@ internal class AgentsViewModel(
             val hideAgentHubs = group?.let { prefs.hideAgentIntroducedUnreadHubs.intersect(setOf(it.namespace)) } ?: prefs.hideAgentIntroducedUnreadHubs
             val requested = settings.copy(grouping = prefs.grouping, sort = prefs.sort, folded = initialFolded,
                 hideAgentIntroducedUnreadHubs = hideAgentHubs,
-                workspaces = workspaces.filter { it.machineId in admittedMachines },
+                workspaces = workspaces.filter { it.machineId in admittedMachines && (showHidden || !it.hiddenByDirectory) },
                 spaceOrder = pagination.spaceOrder)
             // A paged search already matched the words on the hub, including matches outside the truncated row summary.
             val projection = if (pagination.paged) requested.copy(query = AgentQuery.parse(requested.query).conditions) else requested
@@ -603,6 +609,7 @@ internal class AgentsViewModel(
         val groupBotCoveredMachines = coveredBotMachinesForCounts(assistantBots, basePage.settings.copy(machineFilter = "", now = now), everyMachineNameOf)
         basePage.copy(
             bots = botsSection,
+            waitingBots = if (sectionActive) agentBotRows(admittedBots, basePage.settings.copy(quick = AgentQuickFilter.NeedsYou, now = now), machineNameOf) else emptyList(),
             botsShown = botsInputs.shown,
             pagedBotCoveredMachines = pagedBotCoveredMachines,
             everywhereBotCoveredMachines = everywhereBotCoveredMachines,
@@ -897,6 +904,11 @@ internal class AgentsViewModel(
         groupFilter.value = value
         settings.update { if (value.admits(it.machineFilter) || it.machineFilter.isEmpty()) it else it.copy(machineFilter = "", kept = emptySet()) }
     }
+    internal fun highlightsSelected(scope: String) = preferences.highlightsSelected(scope)
+    internal fun selectHighlights(scope: String, enabled: Boolean) = localChange {
+        preferences.selectHighlights(scope, enabled)
+    }
+
     fun grouping(group: AgentGrouping) {
         // Theme.Motion.layout, AgentsMenus.swift:405. The value on screen may still be the previous
         // page: a tap's pending grouping is the one already chosen (the page waits on the throttle).
@@ -1272,11 +1284,18 @@ internal class AgentsViewModel(
         bots?.fold(folded, query, epoch) ?: return
         if (query.isEmpty()) localChange { preferences.foldBots(folded) }
     }
-    /** The chat a tap on [bot]'s row opens; null when it has none open on its [computer], which the page then says. */
+    /**
+     * The chat a tap on [bot]'s row opens; null when it has none open on its [computer] or is handled in Orca only, and the
+     * page then says which.
+     */
     fun openBot(bot: persona.core.contracts.api.AgentBot, computer: String?): SessionKey? = bot.chat.also { chat ->
         if (chat != null) bots?.opened(chat)
+        else if (bot.blocked) _notice.value = AgentText(R.string.agents_bot_in_orca, bot.name)
         else _notice.value = AgentText(R.string.agents_bot_no_chat, bot.name, computer ?: bot.machineName ?: bot.machineId)
     }
+    /** The chat a tap on one of [bot]'s questions opens, lit as that question; null when it cannot be opened from here. */
+    fun openQuestion(bot: persona.core.contracts.api.AgentBot, question: persona.core.contracts.api.BotQuestion): SessionKey? =
+        bot.chatOf(question)?.also { bots?.opened(it) }
     /** A section's rows past [AgentRowCap]: all of them ([open]), or the first ones again. */
     fun showAll(group: AgentListGroup, open: Boolean) {
         // ChatsView.swift:3010, Show all
@@ -1417,7 +1436,7 @@ internal class AgentsViewModel(
     }
     fun interruptQueuedAnswer(interaction: Interaction) {
         val latest = interactions.pending.value.firstOrNull { it.id == interaction.id } ?: return
-        if (latest != interaction || !latest.canInterruptQueuedAnswer || latest.isSupervisorHeld || latest.isTerminalOnly || latest.expired(Instant.now()) ||
+        if (!latest.isStill(interaction) || !latest.canInterruptQueuedAnswer || latest.isSupervisorHeld || latest.isTerminalOnly || latest.expired(Instant.now()) ||
             RequestDeliveries.locks(_delivery.value[interaction.id])) return
         if (page.value.sessions.firstOrNull { it.key == latest.sessionKey }?.canAnswerInteraction(latest) == false) {
             _notice.value = AgentText(R.string.agents_notice_approve_blocked); return
@@ -1430,7 +1449,7 @@ internal class AgentsViewModel(
 
     fun answer(interaction: Interaction, action: AnswerAction, draft: AnswerDraft = AnswerDraft(), fullPlanRead: Boolean = false) {
         val latest = interactions.pending.value.firstOrNull { it.id == interaction.id } ?: return
-        if (latest != interaction || latest.answerLocked || latest.isSupervisorHeld || latest.isTerminalOnly || latest.expired(Instant.now()) ||
+        if (!latest.isStill(interaction) || latest.answerLocked || latest.isSupervisorHeld || latest.isTerminalOnly || latest.expired(Instant.now()) ||
             RequestDeliveries.locks(_delivery.value[interaction.id])) return
         if (page.value.sessions.firstOrNull { it.key == latest.sessionKey }?.canAnswerInteraction(latest) == false) {
             _notice.value = AgentText(R.string.agents_notice_approve_blocked); return

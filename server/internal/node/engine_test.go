@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -50,8 +51,8 @@ func TestEngineHostsOfHerdrAreHerdrOnly(t *testing.T) {
 // A node on herdr (the default) makes no herdr-core call while it lists, polls, watches, sends, reads and presses keys,
 // even with a herdr-core running at the socket it would use.
 func TestEngineHerdrMakesNoHerdrCoreCall(t *testing.T) {
-	withSubmitGrace(t, 20*time.Millisecond)
 	n, f, home := herdrNode(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	hc := newFakeHC(t)
 	t.Setenv("HC_SOCKET", hc.sock)
 	writeClaudePID(t, home, 4242, sidB)
@@ -373,7 +374,7 @@ func TestEngineSwitchDropsAnOldRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	if err := <-done; !errors.Is(err, errEngineChanged) {
+	if err := <-done; !errors.Is(err, panes.ErrEngineChanged) {
 		t.Errorf("old refresh = %v", err)
 	}
 	if _, ok := n.agent(sidA); ok {
@@ -440,14 +441,14 @@ func TestEngineSwitchEndsTerminalStreams(t *testing.T) {
 	t.Setenv("HC_SOCKET", hc.sock)
 	pushes := hubPipe(t, n)
 	sctx, cancel := context.WithCancel(context.Background())
-	n.setTermStream(sidA, newTestStream(cancel, nil))
+	n.terms.Set(sidA, newTestStream(cancel, nil))
 	if err := n.useEngine(context.Background(), proto.EngineHerdrCore); err != nil {
 		t.Fatal(err)
 	}
 	if sctx.Err() == nil {
 		t.Error("the stream still runs")
 	}
-	if n.termStreamOf(sidA) != nil {
+	if n.terms.Of(sidA) != nil {
 		t.Error("the stream is still listed")
 	}
 	deadline := time.After(2 * time.Second)

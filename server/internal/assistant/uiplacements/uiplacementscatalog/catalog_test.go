@@ -117,7 +117,8 @@ func TestCatalogInvariants(t *testing.T) {
 		}
 	}
 
-	// Verify web:compact header released vs recommended separation (no legacy parity hack needed).
+	// The session overview still releases what Web showed before its recommendation. The other two follow theirs since
+	// the Standard template (#44011).
 	header, ok := cat.Region(uiplacementscatalog.ConversationHeader)
 	if !ok {
 		t.Fatal("missing conversation header region")
@@ -126,8 +127,12 @@ func TestCatalogInvariants(t *testing.T) {
 		switch entry.ID() {
 		case uiplacementscatalog.ConversationLocate, uiplacementscatalog.ConversationOverview, uiplacementscatalog.ConversationNewChat:
 			se, ok := entry.Scope("web:compact")
-			if !ok || se.Released().Visibility() != assistantwire.UIPlacementVisibilityPinned || se.Recommended().Visibility() != assistantwire.UIPlacementVisibilityMore {
-				t.Errorf("%s web:compact = %+v, want released=pinned recommended=more", entry.ID(), se)
+			want := assistantwire.UIPlacementVisibilityMore
+			if entry.ID() == uiplacementscatalog.ConversationOverview {
+				want = assistantwire.UIPlacementVisibilityPinned
+			}
+			if !ok || se.Released().Visibility() != want || se.Recommended().Visibility() != assistantwire.UIPlacementVisibilityMore {
+				t.Errorf("%s web:compact = %+v, want released=%s recommended=more", entry.ID(), se, want)
 			}
 		}
 	}
@@ -268,7 +273,7 @@ func TestReleasedForHostMatchesFreshUnadoptedReality(t *testing.T) {
 
 	web := source.ReleasedForHost(assistantwire.UIPlacementHostWeb)
 
-	// 1. Desktop conversation header: 5 pinned buttons in BUNDLED_HEADER_ORDER, no released limit.
+	// 1. Desktop conversation header: 4 pinned buttons in BUNDLED_HEADER_ORDER, no released limit.
 	headerReg := findBucket(web, "web:regular", uiplacementscatalog.ConversationHeader, "")
 	if headerReg.Limit != nil {
 		t.Errorf("web:regular conversation.header limit = %d, want nil", *headerReg.Limit)
@@ -283,7 +288,6 @@ func TestReleasedForHostMatchesFreshUnadoptedReality(t *testing.T) {
 		uiplacementscatalog.ConversationLocate,
 		uiplacementscatalog.ConversationOverview,
 		uiplacementscatalog.ConversationFiles,
-		uiplacementscatalog.ConversationNewChat,
 		uiplacementscatalog.ConversationTasks,
 	}
 	if !slices.Equal(pinnedHeader, wantPinnedHeader) {
@@ -514,6 +518,7 @@ func TestOrderGroupsCatalogDeclarations(t *testing.T) {
 		},
 		uiplacementscatalog.MessageProcessBlocks: {
 			{
+				"core/message.turn-memory",
 				"core/message.thinking-block",
 				"core/message.work-steps",
 				"core/message.answer-body",
@@ -540,5 +545,37 @@ func TestOrderGroupsCatalogDeclarations(t *testing.T) {
 	delete(groups, uiplacementscatalog.MessageProcessBlocks)
 	if after := source.OrderGroups(); !reflect.DeepEqual(after, want) {
 		t.Fatalf("mutating OrderGroups() leaked into subsequent call: %+v", after)
+	}
+}
+
+func TestNavigationPagePinPromotedRecommendedKeepsReleasedHidden(t *testing.T) {
+	cat := uiplacementscatalog.PublicCatalog()
+	reg, ok := cat.Region("core/navigation.page-pin")
+	if !ok {
+		t.Fatal("missing core/navigation.page-pin region")
+	}
+	var entry uiplacementscatalog.EntryDef
+	var found bool
+	for _, e := range reg.Entries() {
+		if e.ID() == "core/navigation.pin-to-sidebar" {
+			entry = e
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("missing core/navigation.pin-to-sidebar entry")
+	}
+	for _, scope := range []assistantwire.UIPlacementScope{"web:compact", "web:regular"} {
+		se, ok := entry.Scope(scope)
+		if !ok {
+			t.Fatalf("%s: missing scope", scope)
+		}
+		if se.Recommended().Visibility() != assistantwire.UIPlacementVisibilityPinned {
+			t.Errorf("%s: recommended visibility = %s, want pinned", scope, se.Recommended().Visibility())
+		}
+		if se.Released().Visibility() != assistantwire.UIPlacementVisibilityHidden {
+			t.Errorf("%s: released visibility = %s, want hidden", scope, se.Released().Visibility())
+		}
 	}
 }

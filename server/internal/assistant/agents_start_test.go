@@ -25,25 +25,9 @@ func TestLocalTabName(t *testing.T) {
 		tab := localTabName(tc.prompt)
 		wantDue := tc.want == "persona"
 		c := proto.Session{SessionID: "s1", SpaceKind: "herdr", TabID: "t1", SlotName: tab}
-		if tab != tc.want || unchosenTabName(c) != wantDue || agentnaming.Due(namingPrefs(Settings{}), agentnaming.Record{}, c, time.Now(), c.HerdrTabName()) != wantDue {
-			t.Fatalf("localTabName(%q) = %q (want %q), unchosen=%v due=%v", tc.prompt, tab, tc.want, unchosenTabName(c), agentnaming.Due(namingPrefs(Settings{}), agentnaming.Record{}, c, time.Now(), c.HerdrTabName()))
+		if tab != tc.want || unchosenTabName(c) != wantDue || agentnaming.Due(Settings{}.Naming.Prefs(), agentnaming.Record{}, c, time.Now(), c.HerdrTabName()) != wantDue {
+			t.Fatalf("localTabName(%q) = %q (want %q), unchosen=%v due=%v", tc.prompt, tab, tc.want, unchosenTabName(c), agentnaming.Due(Settings{}.Naming.Prefs(), agentnaming.Record{}, c, time.Now(), c.HerdrTabName()))
 		}
-	}
-}
-
-func TestDefaultTabName(t *testing.T) {
-	for _, n := range []string{"", "persona", "persona-3", "1", "12", "agent-4"} {
-		if !agentnaming.DefaultTabName(n) {
-			t.Errorf("%q should count as nobody's choice", n)
-		}
-	}
-	for _, n := range []string{"leader", "leader-kiro", "ai-person-kiro", "persona-app", "agent"} {
-		if agentnaming.DefaultTabName(n) {
-			t.Errorf("%q was chosen by someone", n)
-		}
-	}
-	if got := uniqueName("fix-login", map[string]bool{"fix-login": true, "fix-login-2": true}); got != "fix-login-3" {
-		t.Errorf("uniqueName = %q", got)
 	}
 }
 
@@ -51,7 +35,7 @@ func TestGoldenTabName(t *testing.T) {
 	f := newFakeHub()
 	f.tabReply = "修复登录页报错\n(说明)"
 	s := newTestService(t, f)
-	if got := s.tabName(context.Background(), "  修一下登录页的报错  "); got != "修复登录页报错" {
+	if got := s.agentNaming().TabNameSynchronously(context.Background(), "  修一下登录页的报错  "); got != "修复登录页报错" {
 		t.Fatalf("%q", got)
 	}
 	if len(f.tabAsked) != 1 {
@@ -60,7 +44,7 @@ func TestGoldenTabName(t *testing.T) {
 	system, user, _ := strings.Cut(f.tabAsked[0], "\n---\n")
 	golden(t, "tab_name.system", system)
 	golden(t, "tab_name.user", user)
-	if got := s.tabName(context.Background(), "   "); got != "" || len(f.tabAsked) != 1 {
+	if got := s.agentNaming().TabNameSynchronously(context.Background(), "   "); got != "" || len(f.tabAsked) != 1 {
 		t.Fatalf("no prompt, no name: %q", got)
 	}
 }

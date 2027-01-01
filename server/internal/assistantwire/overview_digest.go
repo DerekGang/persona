@@ -241,6 +241,7 @@ type OverviewDigestItem struct {
 	Kind  OverviewDigestKind
 	Title string
 	Open  bool
+	Quiet bool
 
 	// BoardBucket is classifyBoardSection's section key for the hydrated row.
 	BoardBucket string
@@ -259,6 +260,7 @@ type OverviewDigestItem struct {
 	// WaitingSince is when the owner decision/verification started waiting (TodoDecisionAsk.AskedAt); the zero value
 	// falls back to CreatedAt for waiting cards.
 	WaitingSince time.Time
+	SourceCheck  DecisionCheck
 	// WaitingKind is the typed owner wait. AskWaiting is the legacy decision-only fallback for existing in-process
 	// callers; production hydration sets WaitingKind explicitly so acceptance never becomes a decision.
 	WaitingKind OverviewDigestWaitKind
@@ -270,8 +272,9 @@ type OverviewDigestItem struct {
 	PushLevel string
 
 	// Business clocks (zero when unset).
-	DueAt    time.Time
-	RemindAt time.Time
+	DueAt          time.Time
+	RemindAt       time.Time
+	SkipDueOverdue bool
 
 	// Lifecycle observation columns from PR #22879.
 	LifecycleState OverviewLifecycleState

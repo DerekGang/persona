@@ -65,7 +65,10 @@ final class TasksKernelSession {
     @ObservationIgnored private var unconfirmed: (any Error)? = nil
     /// The side on screen, whose list is read first.
     @ObservationIgnored private var side = TasksKernelSurface.core
-    @ObservationIgnored let kept: PersonalTodosKept
+    /// Nil for a page that keeps no copy of its own.
+    @ObservationIgnored let kept: PersonalTodosKept?
+    /// This session's page there (`PersonalTodosKept.open`).
+    @ObservationIgnored private var visit: Int? = nil
     @ObservationIgnored private var transport: TaskTransport? = nil
     @ObservationIgnored private var coreClient: CoreTasksClient? = nil
     @ObservationIgnored private var personalClient: PersonalTodosClient? = nil
@@ -77,8 +80,8 @@ final class TasksKernelSession {
     /// The longest a page waits for the phone's own copy before it says that the assistant cannot be asked.
     @ObservationIgnored private let waitsForDisk: Duration
 
-    init(kept: PersonalTodosKept? = nil, waitsForDisk: Duration = .milliseconds(500)) {
-        self.kept = kept ?? .shared
+    init(kept: PersonalTodosKept? = nil, keeps: Bool = true, waitsForDisk: Duration = .milliseconds(500)) {
+        self.kept = keeps ? kept ?? .shared : nil
         self.waitsForDisk = waitsForDisk
     }
 
@@ -100,7 +103,7 @@ final class TasksKernelSession {
     /// cannot be asked: the list comes then all the same, and says why it is not newer.
     private func keptStore(for scope: TasksKernelScopeKey) -> PersonalTodosStore? {
         if let opened, opened.scope == scope { return opened.store }
-        guard let page = kept.page(for: scope) else { return nil }
+        guard let page = kept?.page(for: scope) else { return nil }
         let store = PersonalTodosStore(manager: page.manager, kept: page.page, readAt: page.readAt)
         if scopeKey == scope, discoveryLoaded, let unconfirmed { store.disconnect(unconfirmed) }
         store.onAsk = { [weak self] in await self?.askAgain(for: scope) }
@@ -147,7 +150,7 @@ final class TasksKernelSession {
             discovery = nil
             resolvedManager = nil
             self.scopeKey = scopeKey
-            kept.opened(scopeKey)
+            visit = kept?.open(scopeKey)
             activeScope = scopeKey.scope
             discoveryLoaded = false
             state = .capabilityUnknown
@@ -214,7 +217,7 @@ final class TasksKernelSession {
 
         // Nothing to show but why it cannot be asked: the copy may still be on its way from the disk.
         if nextPersonalAccess != .available, nextPersonalAccess != .unavailable, personalStore == nil, keptStore(for: scopeKey) == nil {
-            await kept.warmed(within: waitsForDisk)
+            await kept?.warmed(within: waitsForDisk)
             guard current() else { return }
         }
 
@@ -229,19 +232,20 @@ final class TasksKernelSession {
         unconfirmed = rosterError ?? NotConfirmed(offline: nextPersonalAccess == .offline)
         discoveryLoaded = true
 
+        // Whose list it is, once that is known: another assistant's goes, also while this one is away.
+        let ticket = effectiveManager.flatMap { manager in
+            if personalStore?.manager != manager { personalStore = nil }
+            return visit.flatMap { kept?.confirm(manager, for: $0) }
+        }
+
         // Personal To-dos store lifecycle (isolated from Core Tasks).
         if nextPersonalAccess == .available, let manager = effectiveManager {
-            kept.isOn(scopeKey)
-            if personalStore?.manager != manager {
-                personalStore?.onRead = nil // another assistant's by now: its answer is not kept as this one's
-                personalStore = nil
-            }
             if personalClient == nil || personalStore == nil {
                 let client = PersonalTodosClient(transport: transport, manager: manager)
                 personalClient = client
                 let store = personalStore ?? PersonalTodosStore(client: client)
                 store.onAsk = { [weak self] in await self?.askAgain(for: scopeKey) }
-                store.onRead = { [kept] in kept.keep($0, manager: manager, for: scopeKey) }
+                store.onRead = { [kept] in if let ticket { kept?.keep($0, with: ticket) } }
                 store.connect(client)
                 personalStore = store
             }
@@ -250,8 +254,7 @@ final class TasksKernelSession {
             personalCalendar = .idle
             if nextPersonalAccess == .unavailable || personalStore?.list.value == nil {
                 // Off, or nothing to show.
-                if nextPersonalAccess == .unavailable { kept.forget(scopeKey) }
-                personalStore?.onRead = nil // an answer still out is not kept, also when the module is on again by then
+                if nextPersonalAccess == .unavailable, let visit { kept?.isOff(for: visit) }
                 personalStore = nil
             } else {
                 // Not confirmed (the assistant is away, the roster could not be read): the list stays, and says so.
@@ -454,6 +457,52 @@ final class TasksKernelSession {
         await coreStore?.send(.closeDetail)
     }
 
+    private static func resolvedLoadState<T: Sendable>(_ error: any Error, previous: T?) -> TaskLoadState<T> {
+        Task.isCancelled || error is CancellationError
+            ? previous.map(TaskLoadState.loaded) ?? .idle
+            : .failed(error, previous: previous)
+    }
+
+    private func performCoreWrite<T>(
+        at address: TaskAddress,
+        refreshDetail: Bool = true,
+        closeDetailOnSuccess: Bool = false,
+        refreshWorkspace: Bool = false,
+        _ work: (CoreTasksClient) async throws -> T
+    ) async throws -> T {
+        guard canWriteCoreTask(at: address) else { throw TaskRequestError.invalidRevisionScope }
+        guard let client = coreClient else { throw TaskRequestError.revisionUnavailable }
+        coreWriteBusy = true
+        defer { coreWriteBusy = false }
+        let result = try await work(client)
+        if closeDetailOnSuccess {
+            await closeCoreDetail()
+        } else if refreshDetail {
+            await coreStore?.send(.openDetail(address))
+        }
+        await coreStore?.send(.refresh)
+        if refreshWorkspace { await refreshWorkspaceIfLoaded() }
+        return result
+    }
+
+    private func performPersonalWrite<T>(
+        refreshingDetailFor id: PersonalTodoID? = nil,
+        closeDetailOnSuccess: Bool = false,
+        refreshCore: Bool = false,
+        _ work: (PersonalTodosClient) async throws -> T
+    ) async throws -> T {
+        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
+        personalWriteBusy = true
+        defer { personalWriteBusy = false }
+        let result = try await work(client)
+        if let id, personalStore?.selectedItem == id {
+            await personalStore?.send(closeDetailOnSuccess ? .closeDetail : .openDetail(id))
+        }
+        await personalStore?.send(.refresh)
+        if refreshCore { await coreStore?.send(.refresh) }
+        return result
+    }
+
     func loadCoreTimeline(for address: TaskAddress) async {
         guard let client = coreClient else { return }
         timelineGeneration &+= 1
@@ -467,11 +516,7 @@ final class TasksKernelSession {
             coreTimeline = .loaded(timeline)
         } catch {
             guard gen == timelineGeneration else { return }
-            if Task.isCancelled || error is CancellationError {
-                coreTimeline = previous.map(TaskLoadState.loaded) ?? .idle
-            } else {
-                coreTimeline = .failed(error, previous: previous)
-            }
+            coreTimeline = Self.resolvedLoadState(error, previous: previous)
         }
     }
 
@@ -512,67 +557,42 @@ final class TasksKernelSession {
         at address: TaskAddress,
         expectedRevision: TaskRevision
     ) async throws -> CoreTaskWritten {
-        guard canWriteCoreTask(at: address) else { throw TaskRequestError.invalidRevisionScope }
-        guard let client = coreClient else { throw TaskRequestError.revisionUnavailable }
-        coreWriteBusy = true
-        defer { coreWriteBusy = false }
-        let written = try await client.edit(input, at: address, expected: expectedRevision)
-        await coreStore?.send(.openDetail(address))
-        await coreStore?.send(.refresh)
-        await refreshWorkspaceIfLoaded()
-        return written
+        try await performCoreWrite(at: address, refreshWorkspace: true) {
+            try await $0.edit(input, at: address, expected: expectedRevision)
+        }
     }
 
     func markCoreTaskSeen(_ seen: Bool, at address: TaskAddress) async throws -> CoreTaskWritten {
-        guard canWriteCoreTask(at: address), let client = coreClient else { throw TaskRequestError.invalidRevisionScope }
-        coreWriteBusy = true
-        defer { coreWriteBusy = false }
-        let written = try await client.markSeen(seen, at: address)
-        await coreStore?.send(.openDetail(address))
-        await coreStore?.send(.refresh)
-        return written
+        try await performCoreWrite(at: address) {
+            try await $0.markSeen(seen, at: address)
+        }
     }
 
     func setCoreTaskQuiet(_ quiet: Bool, at address: TaskAddress) async throws -> CoreTaskWritten {
-        guard canWriteCoreTask(at: address), let client = coreClient else { throw TaskRequestError.invalidRevisionScope }
-        coreWriteBusy = true
-        defer { coreWriteBusy = false }
-        let written = try await client.setQuiet(quiet, at: address)
-        await coreStore?.send(.openDetail(address))
-        await coreStore?.send(.refresh)
-        return written
+        try await performCoreWrite(at: address) {
+            try await $0.setQuiet(quiet, at: address)
+        }
     }
 
     func deleteCoreTask(_ address: TaskAddress, expectedRevision: TaskRevision) async throws {
-        guard canWriteCoreTask(at: address) else { throw TaskRequestError.invalidRevisionScope }
-        guard let client = coreClient else { throw TaskRequestError.revisionUnavailable }
-        coreWriteBusy = true
-        defer { coreWriteBusy = false }
-        try await client.delete(address, expected: expectedRevision)
-        await closeCoreDetail()
-        await coreStore?.send(.refresh)
-        await refreshWorkspaceIfLoaded()
+        try await performCoreWrite(at: address, refreshDetail: false, closeDetailOnSuccess: true, refreshWorkspace: true) {
+            try await $0.delete(address, expected: expectedRevision)
+        }
     }
 
     /// Makes the task at `address` wait for `input` (#26743), then reads its page and the list again (both say what
     /// blocks it). Throws so Add Blocker keeps what the owner typed.
     func addCoreTaskBlocker(_ input: CoreTaskGateInput, to address: TaskAddress) async throws {
-        guard canWriteCoreTask(at: address), let client = coreClient else { throw TaskRequestError.invalidRevisionScope }
-        coreWriteBusy = true
-        defer { coreWriteBusy = false }
-        _ = try await client.addGate(input, to: address)
-        await coreStore?.send(.openDetail(address))
-        await coreStore?.send(.refresh)
+        try await performCoreWrite(at: address) {
+            _ = try await $0.addGate(input, to: address)
+        }
     }
 
     /// Marks a blocker the owner waits on as done (`done`), or removes one, then reads the page and the list again.
     func finishCoreTaskBlocker(_ gateID: String, done: Bool, at address: TaskAddress) async throws {
-        guard canWriteCoreTask(at: address), let client = coreClient else { throw TaskRequestError.invalidRevisionScope }
-        coreWriteBusy = true
-        defer { coreWriteBusy = false }
-        try await client.finishGate(gateID, done: done, at: address)
-        await coreStore?.send(.openDetail(address))
-        await coreStore?.send(.refresh)
+        try await performCoreWrite(at: address) {
+            try await $0.finishGate(gateID, done: done, at: address)
+        }
     }
 
     /// The open tasks Add Blocker offers on `manager` (#26743): with no words, the newest ones (`more`: the hub has more
@@ -609,33 +629,16 @@ final class TasksKernelSession {
             personalCalendar = .loaded(calendar)
         } catch {
             guard gen == calendarGeneration else { return }
-            if Task.isCancelled || error is CancellationError {
-                personalCalendar = previous.map(TaskLoadState.loaded) ?? .idle
-            } else {
-                personalCalendar = .failed(error, previous: previous)
-            }
+            personalCalendar = Self.resolvedLoadState(error, previous: previous)
         }
     }
 
     func createPersonalTodo(_ input: PersonalTodoCreate) async throws -> PersonalTodoItem {
-        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
-        personalWriteBusy = true
-        defer { personalWriteBusy = false }
-        let created = try await client.create(input)
-        await personalStore?.send(.refresh)
-        return created
+        try await performPersonalWrite { try await $0.create(input) }
     }
 
     func editPersonalTodo(_ id: PersonalTodoID, _ input: PersonalTodoEdit) async throws -> PersonalTodoItem {
-        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
-        personalWriteBusy = true
-        defer { personalWriteBusy = false }
-        let saved = try await client.edit(id, input)
-        if personalStore?.selectedItem == id {
-            await personalStore?.send(.openDetail(id))
-        }
-        await personalStore?.send(.refresh)
-        return saved
+        try await performPersonalWrite(refreshingDetailFor: id) { try await $0.edit(id, input) }
     }
 
     func togglePersonalTodoDone(_ item: PersonalTodoItem) async throws -> PersonalTodoItem {
@@ -643,65 +646,27 @@ final class TasksKernelSession {
     }
 
     func setPersonalTodoSomeday(_ id: PersonalTodoID, someday: Bool, until: String? = nil) async throws -> PersonalTodoItem {
-        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
-        personalWriteBusy = true
-        defer { personalWriteBusy = false }
-        let saved = someday ? try await client.markSomeday(id, until: until) : try await client.clearSomeday(id)
-        if personalStore?.selectedItem == id {
-            await personalStore?.send(.openDetail(id))
+        try await performPersonalWrite(refreshingDetailFor: id) {
+            someday ? try await $0.markSomeday(id, until: until) : try await $0.clearSomeday(id)
         }
-        await personalStore?.send(.refresh)
-        return saved
     }
 
     func restorePersonalTodo(_ id: PersonalTodoID) async throws -> PersonalTodoItem {
-        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
-        personalWriteBusy = true
-        defer { personalWriteBusy = false }
-        let saved = try await client.restore(id)
-        if personalStore?.selectedItem == id {
-            await personalStore?.send(.openDetail(id))
-        }
-        await personalStore?.send(.refresh)
-        return saved
+        try await performPersonalWrite(refreshingDetailFor: id) { try await $0.restore(id) }
     }
 
     func deletePersonalTodo(_ id: PersonalTodoID) async throws {
-        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
-        personalWriteBusy = true
-        defer { personalWriteBusy = false }
-        try await client.delete(id)
-        if personalStore?.selectedItem == id {
-            await personalStore?.send(.closeDetail)
-        }
-        await personalStore?.send(.refresh)
+        try await performPersonalWrite(refreshingDetailFor: id, closeDetailOnSuccess: true) { try await $0.delete(id) }
     }
 
     /// Delegates a Personal To-do to the Assistant, returning the explicit Core `TaskAddress(manager:id:)`.
     /// Refreshes both isolated stores and opens the new Core Task detail.
     func delegatePersonalTodo(_ id: PersonalTodoID) async throws -> TaskAddress {
-        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
-        personalWriteBusy = true
-        defer { personalWriteBusy = false }
-        let address = try await client.delegate(id)
-        if personalStore?.selectedItem == id {
-            await personalStore?.send(.openDetail(id))
-        }
-        await personalStore?.send(.refresh)
-        await coreStore?.send(.refresh)
-        return address
+        try await performPersonalWrite(refreshingDetailFor: id, refreshCore: true) { try await $0.delegate(id) }
     }
 
     func sendPersonalTodoToMain(_ id: PersonalTodoID, text: String, clientID: String) async throws -> PersonalTodoHandoffResult {
-        guard let client = personalClient else { throw TaskRequestError.invalidResponse }
-        personalWriteBusy = true
-        defer { personalWriteBusy = false }
-        let result = try await client.sendToMain(id, text: text, clientID: clientID)
-        if personalStore?.selectedItem == id {
-            await personalStore?.send(.openDetail(id))
-        }
-        await personalStore?.send(.refresh)
-        return result
+        try await performPersonalWrite(refreshingDetailFor: id) { try await $0.sendToMain(id, text: text, clientID: clientID) }
     }
 
     func showToast(_ toast: Toast) {

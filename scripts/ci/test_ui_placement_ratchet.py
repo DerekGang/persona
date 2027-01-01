@@ -3,6 +3,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST = "web/src/views/ConversationActions.tsx"
 PUBLISHER = "server/internal/extmgr/builtin_ui.go"
 MANIFEST = "integrations/example/persona-extension.json"
-CACHE_MONITOR = "server/extensions/cache-monitor/manifest.json"
+CACHE_MONITOR = "extensions/cache-monitor/persona-extension.json"
+LEGACY_CACHE_MONITOR = "server/extensions/cache-monitor/manifest.json"
 CATALOG = parity.CATALOG
 
 
@@ -45,6 +47,22 @@ def find_catalog_entry(doc, region_id, entry_id):
                 if entry["id"] == entry_id:
                     return region, entry
     raise KeyError((region_id, entry_id))
+
+
+def pin_sidebar_badge(swift):
+    badge = "core/navigation.conversation-row-direction-badge"
+    enums = parity.blocks(r"\benum\s+\w+[^{]*\{", ratchet.source_without_comments(swift))
+    # Count declarations before swift_cases merges duplicate case names.
+    case = re.compile(r'\bcase\s+\w+\s*=\s*"' + re.escape(badge) + '"')
+    owners = [(match, body) for match, body in enums for _ in case.finditer(body)]
+    if len(owners) != 1:
+        raise ValueError(f"Expected one case for {badge}, found {len(owners)}")
+    match, body = owners[0]
+    default = "var defaultVisibility: UIPlacementVisibility { .hidden }"
+    if body.count(default) != 1:
+        raise ValueError(f"Expected one hidden default for {badge}")
+    start = match.end() + body.index(default)
+    return swift[:start] + default.replace(".hidden", ".pinned") + swift[start + len(default):]
 
 
 class GuardTests(unittest.TestCase):
@@ -161,6 +179,349 @@ class GuardTests(unittest.TestCase):
         self.assertIn("source still exists in the merge", output)
         self.assertIn("removed managed slot watchos / tools", output)
 
+    def _register_watch_slots(self, path, names):
+        data = json.loads((self.root / slots.PATH).read_bytes())
+        row = dict(client="watchos", surface="tools", adapter="swiftui",
+                   binding={path: {"builders": list(names)}})
+        data["slots"].append(row)
+        self.write(slots.PATH, json.dumps(data))
+        return data, row
+
+    def test_stale_name_cleanup_requires_ordinary_files_on_both_sides(self):
+        target = "apple/PersonaWatch/RealTools.swift"
+        path = "apple/PersonaWatch/Tools.swift"
+        self.write(target, "struct OtherView {}\n")
+        self.write(path, "struct Tools { func liveTool() {} }\n")
+        data, row = self._register_watch_slots(path, ["liveTool", "goneTool"])
+        self.git("init", "-qb", "main")
+        base = self.commit("Register live and stale watch tools")
+        self.git("switch", "-qc", "change")
+
+        # Stale name dropped while live name stays -> allowed when both sides are ordinary files.
+        row["binding"][path]["builders"] = ["liveTool"]
+        self.write(slots.PATH, json.dumps(data))
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 0, output)
+
+        # Dropping a live name is refused.
+        row["binding"][path]["builders"] = ["goneTool"]
+        self.write(slots.PATH, json.dumps(data))
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1)
+        self.assertIn("removed managed slot watchos / tools / swiftui / apple/PersonaWatch/Tools.swift / builders / liveTool",
+                      output)
+
+        # Working-tree missing file cannot prove a symbol is stale.
+        row["binding"][path]["builders"] = ["liveTool"]
+        self.write(slots.PATH, json.dumps(data))
+        (self.root / path).unlink()
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1)
+        self.assertIn("removed managed slot watchos / tools / swiftui / apple/PersonaWatch/Tools.swift / builders / goneTool",
+                      output)
+
+        # Working-tree symbolic link cannot prove a symbol is stale.
+        (self.root / path).symlink_to("RealTools.swift")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1)
+        self.assertIn("removed managed slot watchos / tools / swiftui / apple/PersonaWatch/Tools.swift / builders / goneTool",
+                      output)
+
+    def test_apple_conversation_tools_and_header_registrations_stay_intact(self):
+        from ui_governance import native_host_guard
+        catalog = slots.Catalog((ROOT / slots.PATH).read_bytes())
+        host_path = "apple/Persona/Views/Chat/ChatComposerHost.swift"
+        expected_tool_entries = {
+            ("apple", "conversation-tools", "swiftui", host_path, "builders", "moduleMenuItems"),
+            ("apple", "conversation-tools", "swiftui", host_path, "builders", "extensionPrompts"),
+            ("apple", "conversation-tools", "swiftui", host_path, "builders", "quickCommands"),
+            ("apple", "conversation-tools", "swiftui", host_path, "builders", "phoneEffort"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "voiceMenuItem"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "mentionMenuItem"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "composerNotes"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "StarterPhoneEffort"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "PhoneEffortMenu"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "PhoneEffortSource"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "phoneEffortSource"),
+            ("apple", "conversation-tools", "swiftui", host_path, "bindings", "applyPhoneEffort"),
+        }
+        actual_tool_entries = {e for e in catalog.entries if len(e) == 6 and e[3] == host_path}
+        self.assertEqual(actual_tool_entries, expected_tool_entries)
+        # Helper files hold 0 actions / 0 display_edges and stay unregistered as independent hosts.
+        for helper in (
+            "apple/Persona/Views/Chat/ComposerSupportingViews.swift",
+            "apple/Persona/Views/Chat/ComposerMenusAndPrompts.swift",
+        ):
+            self.assertNotIn(helper, catalog.roles)
+        # All 12 symbols are live in ChatComposerHost.swift and native action count stays 14.
+        host_bytes = (ROOT / host_path).read_bytes()
+        host_text = host_bytes.decode("utf-8")
+        src = native_host_guard.Source(host_text, "swift")
+        regs = list(native_host_guard.regions(host_path, src, catalog.builders[host_path]))
+        found_actions = [a for start, end, scope in regs
+                         for a in native_host_guard.actions(host_path, src, start, end, scope, strict=True)]
+        self.assertEqual(len(found_actions), 14)
+        # Dropping any of the 3 reference bindings while still live in ChatComposerHost.swift is caught.
+        raw_catalog = (ROOT / slots.PATH).read_text(encoding="utf-8")
+        for ref_symbol in ("PhoneEffortSource", "phoneEffortSource", "applyPhoneEffort"):
+            dropped = raw_catalog.replace(f', "{ref_symbol}"', "")
+            self.assertNotEqual(dropped, raw_catalog)
+            candidate = slots.Catalog(dropped.encode("utf-8"))
+            losses = catalog.losses(candidate, before={host_path: host_bytes}, after={host_path: host_bytes})
+            self.assertIn(f"{slots.PATH}: removed managed slot apple / conversation-tools / swiftui / {host_path} / bindings / {ref_symbol}", losses)
+        header_path = "apple/Persona/Views/Chat/ChatView.swift"
+        expected_header_entries = {
+            ("apple", "conversation-header", "swiftui", header_path, "containers", "devChrome"),
+            ("apple", "conversation-header", "swiftui", header_path, "containers", "headerRowOne"),
+            ("apple", "conversation-header", "swiftui", header_path, "containers", "sideHeader"),
+            ("apple", "conversation-header", "swiftui", header_path, "containers", "sideHeaderRows"),
+            ("apple", "conversation-header", "swiftui", header_path, "containers", "toolbar"),
+            ("apple", "conversation-header", "swiftui", header_path, "builders", "hostedMenuActions"),
+            ("apple", "conversation-header", "swiftui", header_path, "builders", "legacyMoreMenuItems"),
+            ("apple", "conversation-header", "swiftui", header_path, "builders", "moreMenuItems"),
+            ("apple", "conversation-header", "swiftui", header_path, "builders", "sideButtons"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "headerBack"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "headerBackButton"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "hostedMenuItems"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "infoTitleButton"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "moreMenu"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "pinnedAgentShortcut"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "sessionTitleControl"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "sideBarItems"),
+            ("apple", "conversation-header", "swiftui", header_path, "bindings", "workspaceShortcuts"),
+        }
+        actual_header_entries = {e for e in catalog.entries if len(e) == 6 and e[3] == header_path}
+        self.assertEqual(actual_header_entries, expected_header_entries)
+
+    def test_base_symlink_is_rejected_as_stale_move_and_retirement_evidence(self):
+        real = "apple/PersonaWatch/Target.swift"
+        old = "apple/PersonaWatch/LinkedTools.swift"
+        new = "apple/PersonaWatch/MovedTools.swift"
+        self.write(real, "struct Target {}\n")
+        (self.root / old).symlink_to("Target.swift")
+        data, row = self._register_watch_slots(old, ["goneTool"])
+        self.git("init", "-qb", "main")
+        base = self.commit("Register symlinked watch host")
+        self.git("switch", "-qc", "change")
+
+        # Replace worktree symlink with an ordinary file so only base is a symlink.
+        (self.root / old).unlink()
+        self.write(old, "struct LinkedTools {}\n")
+        data["slots"].remove(row)
+        self.write(slots.PATH, json.dumps(data))
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("removed managed slot watchos / tools / swiftui / apple/PersonaWatch/LinkedTools.swift / builders / goneTool",
+                      output)
+
+        # Retirement: base symlink must not prove an ordinary source existed at base.
+        data["retirements"] = [dict(
+            path=old, issue="#1", reason="Attempt to retire a symlink.",
+            slots=[dict(client="watchos", surface="tools", adapter="swiftui", role="builders", symbol="goneTool")])]
+        self.write(slots.PATH, json.dumps(data))
+        (self.root / old).unlink()
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("requires a non-empty source in the base tree", output)
+
+        # Move: base symlink must not prove a live source existed at base.
+        data.pop("retirements")
+        data["slots"].append(dict(client="watchos", surface="tools", adapter="swiftui",
+                                  binding={new: {"builders": ["goneTool"]}}))
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        self.write(new, "func goneTool() {}\n")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("requires both live sources", output)
+
+    def test_move_rejects_preexisting_base_symlink_destination(self):
+        real = "apple/PersonaWatch/RealDest.swift"
+        old = "apple/PersonaWatch/Panel.swift"
+        new = "apple/PersonaWatch/Shell/Panel.swift"
+        source = "struct Panel {}\n"
+        self.write(old, source)
+        self.write(real, "struct RealDest {}\n")
+        (self.root / new).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / new).symlink_to("../RealDest.swift")
+        data, _ = self._register_watch_slots(old, ["Panel"])
+        self.git("init", "-qb", "main")
+        base = self.commit("Register watch host and pre-existing symlink destination")
+        self.git("switch", "-qc", "change")
+        binding = data["slots"][-1]["binding"]
+        binding[new] = binding.pop(old)
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        (self.root / old).unlink()
+        (self.root / new).unlink()
+        self.write(new, source)
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("expected a source move to a new file", output)
+
+    def test_move_rejects_worktree_symlink_destination(self):
+        old, new = "apple/PersonaWatch/Panel.swift", "apple/PersonaWatch/Shell/Panel.swift"
+        real = "apple/PersonaWatch/Shell/RealPanel.swift"
+        source = "struct Panel {}\n"
+        self.write(old, source)
+        data = json.loads((self.root / slots.PATH).read_bytes())
+        data["slots"].append(dict(client="watchos", surface="tools", adapter="swiftui",
+                                  binding={old: {"containers": ["Panel"]}}))
+        self.write(slots.PATH, json.dumps(data))
+        self.git("init", "-qb", "main")
+        base = self.commit("Register the watch host")
+        self.git("switch", "-qc", "change")
+        binding = data["slots"][-1]["binding"]
+        binding[new] = binding.pop(old)
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        (self.root / old).unlink()
+        self.write(real, source)
+        (self.root / new).symlink_to("RealPanel.swift")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("requires both live sources", output)
+
+    def test_move_rejects_worktree_symlink_left_at_old_path(self):
+        old, new = "apple/PersonaWatch/Panel.swift", "apple/PersonaWatch/Shell/Panel.swift"
+        source = "struct Panel {}\n"
+        self.write(old, source)
+        data = json.loads((self.root / slots.PATH).read_bytes())
+        data["slots"].append(dict(client="watchos", surface="tools", adapter="swiftui",
+                                  binding={old: {"containers": ["Panel"]}}))
+        self.write(slots.PATH, json.dumps(data))
+        self.git("init", "-qb", "main")
+        base = self.commit("Register the watch host")
+        self.git("switch", "-qc", "change")
+        binding = data["slots"][-1]["binding"]
+        binding[new] = binding.pop(old)
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        (self.root / old).unlink()
+        self.write(new, source)
+        (self.root / old).symlink_to("Shell/Panel.swift")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("expected a source move to a new file", output)
+
+        # Dangling symlink left at old path must also be rejected.
+        (self.root / old).unlink()
+        (self.root / old).symlink_to("Missing.swift")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("expected a source move to a new file", output)
+
+    def test_retirement_rejects_directory_symlink_parent_and_unreadable_path(self):
+        path, base = self.retire_a_host()
+        target = self.root / path
+        target.unlink()
+        target.mkdir()
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("source still exists in the merge", output)
+
+        # Symlinked parent directory must also block retirement.
+        target.rmdir()
+        real_dir = self.root / "apple/RealWatch"
+        real_dir.mkdir(parents=True)
+        link_path = self.root / "apple/PersonaWatch"
+        backup_dir = self.root / "apple/PersonaWatchBackup"
+        link_path.rename(backup_dir)
+        link_path.symlink_to("RealWatch")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("source still exists in the merge", output)
+        link_path.unlink()
+        backup_dir.rename(link_path)
+
+        # Non-ENOENT OSError (e.g. EACCES) must fail closed (exit 2), never prove deletion.
+        import os
+        from unittest import mock
+        real_lstat = os.lstat
+
+        def deny_target(p, *args, **kwargs):
+            if Path(p) == target:
+                raise PermissionError(13, "Permission denied", str(p))
+            return real_lstat(p, *args, **kwargs)
+
+        with mock.patch("os.lstat", side_effect=deny_target):
+            with self.assertRaises(PermissionError):
+                ratchet.check(self.root, base)
+
+    def test_stale_name_cleanup_rejects_symlinked_parent_directory(self):
+        path = "apple/PersonaWatch/Dir/Tools.swift"
+        self.write(path, "struct Tools { func liveTool() {} }\n")
+        data, row = self._register_watch_slots(path, ["liveTool", "goneTool"])
+        self.git("init", "-qb", "main")
+        base = self.commit("Register host under ordinary directory")
+        self.git("switch", "-qc", "change")
+        # Replace ONLY the worktree parent directory with a symlink.
+        real_dir = self.root / "apple/PersonaWatch/RealDir"
+        real_dir.mkdir(parents=True)
+        (real_dir / "Tools.swift").write_text("struct Tools { func liveTool() {} }\n", encoding="utf-8")
+        link_dir = self.root / "apple/PersonaWatch/Dir"
+        (link_dir / "Tools.swift").unlink()
+        link_dir.rmdir()
+        link_dir.symlink_to("RealDir")
+        row["binding"][path]["builders"] = ["liveTool"]
+        self.write(slots.PATH, json.dumps(data))
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("removed managed slot watchos / tools / swiftui / apple/PersonaWatch/Dir/Tools.swift / builders / goneTool",
+                      output)
+
+    def test_directory_with_managed_child_and_file_parent_blocker_are_occupied(self):
+        old = "apple/PersonaWatch/Host.swift"
+        new = "apple/PersonaWatch/Shell/Host.swift"
+        self.write(old, "struct Host {}\n")
+        # Pre-existing directory containing a .swift file at base migration destination.
+        self.write(f"{new}/Child.swift", "struct Child {}\n")
+        data, row = self._register_watch_slots(old, ["Host"])
+        # Also register a path beneath an ordinary file at base.
+        blocker = "apple/PersonaWatch/Blocker.swift"
+        self.write(blocker, "struct Blocker {}\n")
+        self.git("init", "-qb", "main")
+        base = self.commit("Register watch host, dir destination, and file blocker")
+        self.git("switch", "-qc", "change")
+
+        # Move to pre-existing directory containing a child .swift file must fail.
+        move_data = json.loads(json.dumps(data))
+        move_data["slots"][-1]["binding"] = {new: {"builders": ["Host"]}}
+        move_data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(move_data))
+        (self.root / old).unlink()
+        (self.root / f"{new}/Child.swift").unlink()
+        (self.root / new).rmdir()
+        self.write(new, "struct Host {}\n")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("expected a source move to a new file", output)
+
+        # Move to a path blocked by an ordinary parent file at base must fail.
+        blocked_dest = f"{blocker}/Sub.swift"
+        move_data["slots"][-1]["binding"] = {blocked_dest: {"builders": ["Host"]}}
+        move_data["migrations"] = [{"from": old, "to": blocked_dest}]
+        self.write(slots.PATH, json.dumps(move_data))
+        (self.root / new).unlink()
+        (self.root / blocker).unlink()
+        self.write(blocked_dest, "struct Host {}\n")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("expected a source move to a new file", output)
+
+        # Retirement blocked by a directory containing a .swift child must fail.
+        ret_data = json.loads(json.dumps(data))
+        ret_data["slots"] = [s for s in ret_data["slots"] if old not in s.get("binding", {})]
+        ret_data["retirements"] = [dict(
+            path=old, issue="#1", reason="Remove host.",
+            slots=[dict(client="watchos", surface="tools", adapter="swiftui", role="builders", symbol="Host")])]
+        self.write(slots.PATH, json.dumps(ret_data))
+        (self.root / blocked_dest).unlink()
+        self.write(f"{old}/Child.swift", "struct Child {}\n")
+        status, output = self.run_guard("--base", base)
+        self.assertEqual(status, 1, output)
+        self.assertIn("source still exists in the merge", output)
+
     def test_page_controls_are_incremental_only(self):
         self.write("web/package-lock.json", (ROOT / "web/package-lock.json").read_text(encoding="utf-8"))
         self.git("init", "-qb", "main")
@@ -204,8 +565,12 @@ class GuardTests(unittest.TestCase):
             (lambda data: data["web"]["entry_choices"][1].update(id="core/conversation.share"), "Web entry choices"),
             (lambda data: data["web"]["entry_choices"][0].update(slots=["bottom-bar"]), "unexpected Web entry fields"),
             (lambda data: data["web"]["entry_choices"][0].update(scope="ios:regular"), "unexpected Web entry fields"),
-            (lambda data: data["web"]["entry_choices"][-1]["variants"].reverse(), "wrong Web variants or default"),
-            (lambda data: data["web"]["entry_choices"][-2]["visibilities"].insert(1, "more"), "unsupported Web visibility"),
+            (lambda data: next(c for c in data["web"]["entry_choices"]
+                               if c["id"] == "core/navigation.sidebar-usage")["variants"].reverse(),
+             "wrong Web variants or default"),
+            (lambda data: next(c for c in data["web"]["entry_choices"]
+                               if c["id"] == "core/navigation.sidebar-usage")["visibilities"].insert(1, "more"),
+             "unsupported Web visibility"),
             (lambda data: data["web"]["slots"].append("in-composer-left"), "missing Web composer docks"),
             (lambda data: data["web"]["composer_slots"].update(capability="other"), "composer_slots capability"),
             (lambda data: data["web"]["composer_slots"].update(query="view=1"), "composer_slots capability"),
@@ -273,7 +638,7 @@ class GuardTests(unittest.TestCase):
         for path, old, new, scope, entry in (
             (parity.HARMONY_CHAT, "formFactor === 'compact'", "formFactor === 'regular'", "harmony:regular", "conversation.files"),
             (parity.ANDROID_HEADER, "UIPlacementVisibility.More", "UIPlacementVisibility.Pinned", "android:regular", "conversation.share"),
-            (parity.APPLE_HEADER, "self != .newChat", "true", "ios:regular", "conversation.new-chat"),
+            (parity.APPLE_HEADER, "self == .overview || self == .files", "self == .overview || self == .newChat || self == .files", "ios:regular", "conversation.new-chat"),
             (parity.APPLE_HEADER, ".mac ? .pinned", ".mac ? .more", "macos:regular", "conversation.terminal"),
             ("web/src/views/chat/conversation-header-placements.ts", 'return "hidden";', 'return "more";',
              "web:regular", "conversation.chat-width"),
@@ -284,10 +649,12 @@ class GuardTests(unittest.TestCase):
                 self.assertTrue(any(scope in problem and entry in problem for problem in problems), problems)
 
     def test_web_entry_comments_do_not_hide_the_next_declaration(self):
-        path = "web/src/views/tasks/tasks-direction-okr-placements.ts"
+        # The direction-okr collection entry was retired with PR A; exercise the same
+        # comment-before-declaration parse guard on another hidden Web entry (panorama).
+        path = "web/src/views/tasks/tasks-board-toolbar-placements.ts"
         source = (ROOT / path).read_text(encoding="utf-8")
-        entry = "module/task-workspace/direction-okr-collection"
-        target = "    [TASKS_DIRECTION_OKR_COLLECTION]:"
+        entry = "module/task-workspace/panorama"
+        target = "    [TASKS_PANORAMA]:"
         self.assertEqual(source.count(target), 1)
         commented = source.replace(
             target,
@@ -298,10 +665,13 @@ class GuardTests(unittest.TestCase):
         self.assertIn((entry, "hidden"),
                       [(entry_id, default.default_visibility)
                        for region, entry_id, default in declarations
-                       if region == "core/tasks.direction-okr"])
+                       if region == "core/tasks.board-toolbar"])
 
-        changed = commented.replace('"hidden" as UIPlacementVisibility',
-                                    '"pinned" as UIPlacementVisibility')
+        changed = commented.replace(
+            '[TASKS_PANORAMA]: { defaultVisibility: "hidden" as UIPlacementVisibility }',
+            '[TASKS_PANORAMA]: { defaultVisibility: "pinned" as UIPlacementVisibility }',
+            1,
+        )
         sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in ratchet.parity_paths(ROOT)}
         problems = ratchet.parity_failures({**sources, path: changed})
         self.assertTrue(any(entry in problem and "pinned" in problem for problem in problems), problems)
@@ -454,14 +824,33 @@ class GuardTests(unittest.TestCase):
                 'web("core/navigation.conversation-row-direction-badge", hidden)',
                 'hostedPlacement("core/navigation.conversation-row-direction-badge", hidden, "web", "ios", "macos")')
         self.assertEqual(problems(swift), [])
-        for declaration, before, after, entry in (
-            (override, "pinned", "hidden", "agents.directory-search"),
-            ("var defaultVisibility: UIPlacementVisibility { .hidden }", "hidden", "pinned", "conversation-row-direction-badge"),
+        hidden_override = swift.replace(override, override.replace(".pinned", ".hidden"), 1)
+        for mutated, before, after, entry in (
+            (hidden_override, "pinned", "hidden", "agents.directory-search"),
+            (pin_sidebar_badge(swift), "hidden", "pinned", "conversation-row-direction-badge"),
         ):
             with self.subTest(entry=entry):
-                drift = problems(swift.replace(declaration, declaration.replace(before, after), 1))
+                drift = problems(mutated)
                 message = f"{entry} releases {before} but the client defaults to {after}"
                 self.assertTrue(any("macos:regular" in p and message in p for p in drift), drift)
+
+    def test_sidebar_badge_mutation_requires_one_target(self):
+        badge = '''enum Sidebar: String, SecondaryPlacementAction {
+    case directionBadge = "core/navigation.conversation-row-direction-badge"
+    public var defaultVisibility: UIPlacementVisibility { .hidden }
+    public var isHostedOnMac: Bool { true }
+}
+'''
+        earlier = badge.replace("Sidebar", "Earlier").replace("conversation-row-direction-badge", "other")
+        self.assertEqual(pin_sidebar_badge(earlier + badge), earlier + badge.replace(".hidden", ".pinned"))
+        action = '    case directionBadge = "core/navigation.conversation-row-direction-badge"\n'
+        duplicate = badge.replace(action, action * 2)
+        for source in (earlier, badge + badge.replace("Sidebar", "Duplicate"), duplicate,
+                       badge.replace(action, action + action.replace("directionBadge", "copy"))):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "Expected one case"):
+                pin_sidebar_badge(source)
+        with self.assertRaisesRegex(ValueError, "Expected one hidden default"):
+            pin_sidebar_badge(earlier + badge.replace(".hidden", ".more"))
 
     def test_native_secondary_registry_and_web_runtime_bindings_are_checked(self):
         self.replace(parity.APPLE_SECONDARY, 'self == .search || self == .filters', 'self == .search')
@@ -598,6 +987,18 @@ class GuardTests(unittest.TestCase):
                 code, out = self.run_guard()
                 self.assertNotEqual(code, 0)
                 self.assertIn(f"overview_card/cache-monitor/{expected}", out)
+
+    def test_legacy_cache_monitor_copy_is_accepted_while_present_and_removable(self):
+        self.write(LEGACY_CACHE_MONITOR, (ROOT / CACHE_MONITOR).read_text(encoding="utf-8"))
+        self.git("init", "-qb", "main")
+        base = self.commit("Keep both canonical and legacy cache-monitor manifests")
+        code, out = self.run_guard()
+        self.assertEqual(code, 0, out)
+        (self.root / LEGACY_CACHE_MONITOR).unlink()
+        code, out = self.run_guard()
+        self.assertEqual(code, 0, out)
+        failures, _, _ = changed_ratchets.check(self.root, base, self.commit("Retire legacy server/extensions/cache-monitor"))
+        self.assertEqual(failures, [])
 
     def test_shipped_manifest_cards_and_grouped_navigation_are_visible(self):
         self.git("init", "-qb", "main")
@@ -1041,10 +1442,10 @@ class InventoryTests(unittest.TestCase):
 
     def test_policy_tracks_host_protection_and_removal_in_each_scope(self):
         sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(ROOT)}
-        before = parity.snapshot(sources).defaults
+        both_omittable = parity.snapshot(sources)
+        self.assertEqual(both_omittable.problems, [])
+        before = both_omittable.defaults
         for path, old, new, entry, count in (
-            (parity.WEB_SIDEBAR, '["settings"]', '[]', 'settings', 2),
-            (parity.NAV_PREFS, 'key != "settings" && ', '', 'settings', 2),
             (parity.WEB, 'protectedSurface("core/composer.input-and-delivery")', 'surface("core/composer.input-and-delivery")',
              'core/composer.input-and-delivery', 2),
         ):
@@ -1054,6 +1455,22 @@ class InventoryTests(unittest.TestCase):
                 failures = policy.failures(before, after)
                 self.assertEqual(len(failures), count, failures)
                 self.assertTrue(all(entry in problem and "protected" in problem for problem in failures))
+
+        # Settings is now omittable (#44362). Restore the old protection on each side separately, then on both.
+        protected_sources = sources.copy()
+        for path, old, new in (
+            (parity.WEB_SIDEBAR, 'new Set([])', 'new Set(["settings"])'),
+            (parity.NAV_PREFS, 'return key != "" && ValidStartPage(key)',
+             'return key != "settings" && key != "" && ValidStartPage(key)'),
+        ):
+            with self.subTest(mismatch_path=path):
+                self.assertIn(old, sources[path])
+                protected_sources[path] = sources[path].replace(old, new, 1)
+                snap = parity.snapshot({**sources, path: protected_sources[path]})
+                self.assertTrue(any("Sidebar settings protection must match" in p for p in snap.problems), snap.problems)
+        both_protected = parity.snapshot(protected_sources)
+        self.assertEqual(both_protected.problems, [])
+        self.assertEqual(policy.failures(both_protected.defaults, both_omittable.defaults), [])
 
         for path, old, new, entry, count in (
             ("web/src/views/chat/message-process-blocks-placements.ts", "nonHideable: true", "nonHideable: false", "answer-body", 2),
@@ -1275,7 +1692,7 @@ class RegionBudgetTests(unittest.TestCase):
         data = (ROOT / budgets.PATH).read_bytes()
         table = budgets.parse(data)
         # Compare every row and independently pin the current manifest size.
-        self.assertEqual(len(table.regions), 70)
+        self.assertEqual(len(table.regions), 72)
         self.assertEqual(sorted(table.regions), sorted(row["region"] for row in json.loads(data)["regions"]))
         self.assertIsNone(budgets.parse(None).budget_for("core/x", "web:compact"))
 
@@ -1639,10 +2056,10 @@ class DualFormatCatalogGuardTests(unittest.TestCase):
             unsupported=parity.UNSUPPORTED,
             scopes=parity.SCOPES,
         )
-        # Compact Web header keeps its three shipped pinned entries separate from recommended "more".
-        for name in ("locate-in-sidebar", "session-overview", "new-chat"):
+        # Only Session overview still ships pinned despite the compact Web recommendation of "more".
+        for name, released in (("locate-in-sidebar", "more"), ("session-overview", "pinned"), ("new-chat", "more")):
             key = parity.Key("core/conversation.header", f"core/conversation.{name}", "web", "compact")
-            self.assertEqual(parsed.released[key].default_visibility, "pinned")
+            self.assertEqual(parsed.released[key].default_visibility, released)
             self.assertEqual(parsed.recommended[key].default_visibility, "more")
 
         for label, payload, pattern in (
@@ -1795,18 +2212,20 @@ class DualFormatCatalogGuardTests(unittest.TestCase):
 
         # 2. Non-literal compactVisibility fails closed on web:compact (never falls back to defaultVisibility).
         inbox_path = "web/src/views/inbox/inbox-detail-toolbar-placements.ts"
-        compact_target = 'compactVisibility: "more" as UIPlacementVisibility'
+        compact_target = ('[INBOX_CREATE_TODO]: { defaultVisibility: "pinned" as UIPlacementVisibility, '
+                          'compactVisibility: "more" as UIPlacementVisibility')
         self.assertIn(compact_target, sources[inbox_path])
         compact_problems = parity.snapshot({
             **sources,
-            inbox_path: sources[inbox_path].replace(compact_target, "compactVisibility: computeCompact()", 1),
+            inbox_path: sources[inbox_path].replace(
+                compact_target, compact_target.replace('"more" as UIPlacementVisibility', 'computeCompact()'), 1),
         }).problems
         self.assertIn(
-            "web:compact core/inbox.detail-toolbar: core/inbox.link-task "
+            "web:compact core/inbox.detail-toolbar: core/inbox.create-todo "
             "releases more but the client default cannot be verified",
             compact_problems,
         )
-        self.assertFalse(any("web:regular core/inbox.detail-toolbar: core/inbox.link-task" in p for p in compact_problems))
+        self.assertFalse(any("web:regular core/inbox.detail-toolbar: core/inbox.create-todo" in p for p in compact_problems))
 
         # 3. Non-literal entry in *_COMPACT_DEFAULTS fails closed on web:compact (never falls back to base defaults).
         dir_path = "web/src/views/agents/agents-directory-placements.ts"

@@ -70,9 +70,12 @@ export function installFileMenu(
   entries: EntryPreferences,
   isLocal = localFile,
   nativeWindow: BaseWindow = window,
+  onEmpty?: (params: ContextMenuParams) => void,
 ): void {
   const contents = window.webContents;
+  let menuGeneration = 0;
   contents.on("context-menu", (event, params) => {
+    const generation = ++menuGeneration;
     if (!entries.enabled("fileMenu")) return;
     const hub = currentHub();
     const frame = params.frame;
@@ -80,7 +83,7 @@ export function installFileMenu(
     const target = fileMenuTarget(hub, params);
     if (!target) return;
     event.preventDefault();
-    const current = () => entries.enabled("fileMenu") && !window.isDestroyed() && !contents.isDestroyed() && currentHub() === hub &&
+    const current = () => generation === menuGeneration && entries.enabled("fileMenu") && !window.isDestroyed() && !nativeWindow.isDestroyed() && !contents.isDestroyed() && currentHub() === hub &&
       contents.mainFrame === frame && contents.getURL() === params.pageURL;
     const failed = () => {
       if (current()) void dialog.showMessageBox(nativeWindow, { type: "error", message: strings.file_open_failed!, detail: basename(target.path) });
@@ -103,7 +106,10 @@ export function installFileMenu(
         if (target.video) items.push({ label: strings[FILE.player]!, click: () => { void open(true).catch(failed); } });
         items.push({ label: strings[FILE.reveal]!, click: () => { void open(false).catch(failed); } });
       }
-      if (!items.length) return;
+      if (!items.length) {
+        if (params.mediaType !== "video") onEmpty?.(params);
+        return;
+      }
       items.unshift({ label: basename(target.path), enabled: false }, { type: "separator" });
       Menu.buildFromTemplate(items).popup({ window: nativeWindow, x: params.x, y: params.y });
     }).catch(failed);

@@ -3,6 +3,7 @@
 // Keeps `core/navigation.switch-assistant`, main-chat navigation, and sidebar collapse host-protected,
 // never reads or writes legacy `/navigation` page groups, and preserves zero-disturbance bundled defaults.
 import type { ShellContribution } from "../core/ui-contracts";
+import { DEFAULT_SIDEBAR_AGENTS, type ProjectedSidebarAgents } from "../lib/sidebar-agents-placement";
 import { DEFAULT_ROW_DISPLAY, type SidebarRowDisplayPrefs } from "../lib/sidebar-display";
 import { RECENT_DEFAULT } from "../lib/sidebar-recent";
 import type { PublicPlacements } from "../lib/ui-placements-client";
@@ -13,7 +14,7 @@ import {
   releasedSidebarConversationsSpec,
   releasedSidebarFooterSpec,
   releasedSidebarHeaderSpec,
-} from "../lib/ui-placements-released";
+} from "./ui-placements-released";
 import { resolveRegionPlacements } from "../lib/ui-placements-resolve";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../lib/ui-placements-registry";
 import type {
@@ -22,6 +23,8 @@ import type {
   UIPlacementIndentChoices,
   UIPlacementVisibility,
 } from "../lib/ui-placements-wire";
+
+export { DEFAULT_SIDEBAR_AGENTS, type ProjectedSidebarAgents };
 
 export type SidebarHeaderVariant = "icon" | "icon-label";
 export type SidebarConversationVariant = "three-column" | "default" | "compact";
@@ -66,6 +69,7 @@ export const NAV_CONVERSATION_RECENT_SECTION = "core/navigation.conversation-rec
 export const NAV_CONVERSATION_DIRECTION_TODOS = "core/navigation.conversation-direction-todos" satisfies WebUIPlacementEntryID;
 export const NAV_CONVERSATION_DIRECTION_DETAILS = "core/navigation.conversation-direction-details" satisfies WebUIPlacementEntryID;
 export const NAV_CONVERSATION_CREATE_DIRECTION = "core/navigation.conversation-create-direction" satisfies WebUIPlacementEntryID;
+export const NAV_CONVERSATION_DIRECTION_TODO_TREE = "core/navigation.conversation-direction-todo-tree" satisfies WebUIPlacementEntryID;
 
 type RowDecorationID = Extract<ShellContribution, {
   role: "row-decoration"; region: typeof SIDEBAR_CONVERSATIONS_REGION;
@@ -85,6 +89,8 @@ export const NAV_SIDEBAR_AGENTS_DISPLAY = "core/navigation.sidebar-agents-displa
 export const NAV_SIDEBAR_AGENTS_ADD = "core/navigation.sidebar-agents-add" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_AGENTS_ARCHIVES = "core/navigation.sidebar-agents-archives" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_AGENTS_MARK_ALL_SEEN = "core/navigation.sidebar-agents-mark-all-seen" satisfies WebUIPlacementEntryID;
+export const NAV_SIDEBAR_AGENTS_SNOOZED = "core/navigation.sidebar-agents-snoozed" satisfies WebUIPlacementEntryID;
+export const NAV_SIDEBAR_AGENTS_HIDDEN = "core/navigation.sidebar-agents-hidden" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_HISTORY = "core/navigation.sidebar-history" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_TERMINAL = "core/navigation.sidebar-terminal" satisfies WebUIPlacementEntryID;
 
@@ -96,7 +102,7 @@ export const sidebarHeaderPlacementBinding = {
   entries: {
     [NAV_SEARCH_CHATS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_OPEN_SPLIT]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [NAV_THEME]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_THEME]: { defaultVisibility: "more" as UIPlacementVisibility },
     [NAV_FULLSCREEN]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
@@ -106,7 +112,7 @@ export const sidebarConversationsPlacementBinding = {
   entries: {
     [NAV_CONVERSATION_DISPLAY]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_CREATE]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [NAV_CONVERSATION_STATUS_COUNTS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_CONVERSATION_STATUS_COUNTS]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [NAV_CONVERSATION_HOVER_CARD]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_VIEW_ALL]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_PINNED_SECTION]: { defaultVisibility: "pinned" as UIPlacementVisibility },
@@ -117,11 +123,12 @@ export const sidebarConversationsPlacementBinding = {
     [NAV_CONVERSATION_DIRECTION_DETAILS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_TODO_TAG]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_MACHINE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
-    [NAV_CONVERSATION_ROW_ORIGIN]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_CONVERSATION_ROW_ORIGIN]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_TIMESTAMP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_SECONDARY_HINTS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [NAV_CONVERSATION_ROW_DIRECTION_BADGE]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_CONVERSATION_ROW_DIRECTION_BADGE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [NAV_CONVERSATION_CREATE_DIRECTION]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [NAV_CONVERSATION_DIRECTION_TODO_TREE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -130,13 +137,15 @@ export const sidebarAgentsPlacementBinding = {
   entries: {
     [NAV_SIDEBAR_AGENTS_SECTION]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_SIDEBAR_AGENTS_COUNTS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [NAV_SIDEBAR_AGENTS_PINNED_CHIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_SIDEBAR_AGENTS_PINNED_CHIP]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [NAV_SIDEBAR_AGENTS_DISPLAY]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_SIDEBAR_AGENTS_ADD]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [NAV_SIDEBAR_HISTORY]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_SIDEBAR_HISTORY]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [NAV_SIDEBAR_TERMINAL]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_SIDEBAR_AGENTS_MARK_ALL_SEEN]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [NAV_SIDEBAR_AGENTS_ARCHIVES]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [NAV_SIDEBAR_AGENTS_SNOOZED]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [NAV_SIDEBAR_AGENTS_HIDDEN]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -250,7 +259,8 @@ export function projectSidebarHeader(
     showSplit: barSet.has(NAV_OPEN_SPLIT),
     showThemeInMenu: themeVis !== "hidden",
     showFullscreenInBar: barSet.has(NAV_FULLSCREEN),
-    showFullscreenInMenu: fullscreenVis !== "hidden",
+    // An untouched layout has it in the menu. With templates, only hiding it takes it away, not placing its neighbours.
+    showFullscreenInMenu: fullscreenVis !== "hidden" || Boolean(placements.web_template && !resolved.adopted.has(NAV_FULLSCREEN)),
     fullscreenPinned: fullscreenVis === "pinned",
     variants,
   };
@@ -299,6 +309,7 @@ export interface ProjectedSidebarConversations {
   showDirectionTodos: boolean;
   showDirectionDetails: boolean;
   showCreateDirection: boolean;
+  showDirectionTodoTree: boolean;
   rowDisplay: SidebarRowDisplayPrefs;
   /** Effective Recent conversations count (`MAX_SAFE_INTEGER` when placement limit is `0`). */
   recentLimit: number;
@@ -315,7 +326,7 @@ export const DEFAULT_SIDEBAR_CONVERSATIONS: ProjectedSidebarConversations = {
   sectionOrder: CONVERSATION_SECTION_IDS,
   showDisplay: true,
   showCreate: true,
-  showStatusCounts: true,
+  showStatusCounts: false,
   showHoverCard: true,
   showViewAll: true,
   showPinnedSection: true,
@@ -325,6 +336,7 @@ export const DEFAULT_SIDEBAR_CONVERSATIONS: ProjectedSidebarConversations = {
   showDirectionTodos: true,
   showDirectionDetails: true,
   showCreateDirection: false,
+  showDirectionTodoTree: false,
   rowDisplay: DEFAULT_ROW_DISPLAY,
   recentLimit: RECENT_DEFAULT,
   variant: "default",
@@ -383,9 +395,10 @@ export function projectSidebarConversations(
     showDirectionTodos: on(NAV_CONVERSATION_DIRECTION_TODOS),
     showDirectionDetails: on(NAV_CONVERSATION_DIRECTION_DETAILS),
     showCreateDirection: visById.get(NAV_CONVERSATION_CREATE_DIRECTION) === "pinned",
+    showDirectionTodoTree: visById.get(NAV_CONVERSATION_DIRECTION_TODO_TREE) === "pinned",
     rowDisplay: {
       todoTag: on(NAV_CONVERSATION_ROW_TODO_TAG),
-      directionBadge: on(NAV_CONVERSATION_ROW_DIRECTION_BADGE),
+      directionBadge: pinnedOnly(NAV_CONVERSATION_ROW_DIRECTION_BADGE),
       machineBadge: pinnedOnly(NAV_CONVERSATION_ROW_MACHINE),
       originMark: on(NAV_CONVERSATION_ROW_ORIGIN),
       timestamp: on(NAV_CONVERSATION_ROW_TIMESTAMP),
@@ -398,30 +411,6 @@ export function projectSidebarConversations(
   };
 }
 
-export interface ProjectedSidebarAgents {
-  showSection: boolean;
-  showCounts: boolean;
-  showPinnedChip: boolean;
-  showDisplay: boolean;
-  showAdd: boolean;
-  showArchives: boolean;
-  showMarkAllSeen: boolean;
-  showHistory: boolean;
-  showTerminal: boolean;
-}
-
-export const DEFAULT_SIDEBAR_AGENTS: ProjectedSidebarAgents = {
-  showSection: true,
-  showCounts: true,
-  showPinnedChip: true,
-  showDisplay: true,
-  showAdd: true,
-  showArchives: true,
-  showMarkAllSeen: true,
-  showHistory: true,
-  showTerminal: true,
-};
-
 export function projectSidebarAgents(
   placements: PublicPlacements | undefined,
   formFactor: UIPlacementFormFactor,
@@ -429,15 +418,20 @@ export function projectSidebarAgents(
   if (!placements) return DEFAULT_SIDEBAR_AGENTS;
   const resolved = resolveRegionPlacements(placements, formFactor, releasedSidebarAgentsSpec());
   if (!resolved.fromServerResolved && !resolved.hasBucket) return DEFAULT_SIDEBAR_AGENTS;
+  const vis = new Map(Object.entries(resolved.visibility));
   const on = (id: SidebarAgentsEntryID) => resolved.visibility[id] !== "hidden";
+  const sec = resolved.byId.get(NAV_SIDEBAR_AGENTS_SECTION);
   return {
     showSection: on(NAV_SIDEBAR_AGENTS_SECTION),
+    ...(sec?.source === "override" && sec.visibility !== "hidden" && { explicitPinned: true }),
     showCounts: on(NAV_SIDEBAR_AGENTS_COUNTS),
     showPinnedChip: on(NAV_SIDEBAR_AGENTS_PINNED_CHIP),
     showDisplay: on(NAV_SIDEBAR_AGENTS_DISPLAY),
     showAdd: on(NAV_SIDEBAR_AGENTS_ADD),
     showArchives: on(NAV_SIDEBAR_AGENTS_ARCHIVES),
     showMarkAllSeen: on(NAV_SIDEBAR_AGENTS_MARK_ALL_SEEN),
+    showSnoozed: vis.get(NAV_SIDEBAR_AGENTS_SNOOZED) !== "hidden",
+    showHiddenSessions: vis.get(NAV_SIDEBAR_AGENTS_HIDDEN) === "pinned",
     showHistory: on(NAV_SIDEBAR_HISTORY),
     showTerminal: on(NAV_SIDEBAR_TERMINAL),
   };

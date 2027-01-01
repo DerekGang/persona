@@ -19,36 +19,37 @@ export const DEVICES_COPY_SETUP = "core/devices.copy-setup" satisfies WebUIPlace
 export const DEVICES_SHARE_SETUP = "core/devices.share-setup" satisfies WebUIPlacementEntryID;
 export const DEVICES_CONNECTION_DETAILS = "core/devices.connection-details" satisfies WebUIPlacementEntryID;
 export const DEVICES_PAIRED_DEVICES = "core/devices.paired-devices" satisfies WebUIPlacementEntryID;
+export const DEVICES_WORK_DIR = "core/devices.work-dir" satisfies WebUIPlacementEntryID;
 
 export const devicesActionsPlacementBinding = {
   region: DEVICES_ACTIONS_REGION,
   entries: {
     [DEVICES_VIEW_MODE]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [DEVICES_LOAD_DEFINITION]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [DEVICES_LOAD_DEFINITION]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [DEVICES_ADD_COMPUTER]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [DEVICES_COPY_SETUP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [DEVICES_SHARE_SETUP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [DEVICES_CONNECTION_DETAILS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [DEVICES_PAIRED_DEVICES]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [DEVICES_WORK_DIR]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
 export type DevicesActionsEntryID = keyof typeof devicesActionsPlacementBinding.entries;
 
-const ALL_ENTRIES = Object.keys(devicesActionsPlacementBinding.entries) as DevicesActionsEntryID[];
-const KNOWN_ENTRIES = new Set<string>(ALL_ENTRIES);
-
 const BUNDLED_VISIBILITY: Readonly<Record<DevicesActionsEntryID, UIPlacementVisibility>> = {
   [DEVICES_VIEW_MODE]: "pinned",
-  [DEVICES_LOAD_DEFINITION]: "pinned",
+  [DEVICES_LOAD_DEFINITION]: "hidden",
   [DEVICES_ADD_COMPUTER]: "pinned",
   [DEVICES_COPY_SETUP]: "pinned",
   [DEVICES_SHARE_SETUP]: "pinned",
   [DEVICES_CONNECTION_DETAILS]: "pinned",
   [DEVICES_PAIRED_DEVICES]: "pinned",
+  [DEVICES_WORK_DIR]: "hidden",
 };
 
-const EMPTY_HIDDEN: ReadonlySet<DevicesActionsEntryID> = new Set<DevicesActionsEntryID>();
+const ALL_ENTRIES = Object.keys(BUNDLED_VISIBILITY) as DevicesActionsEntryID[];
+const KNOWN_ENTRIES = new Set<string>(ALL_ENTRIES);
 
 export interface ProjectedDevicesActions {
   pinned: readonly DevicesActionsEntryID[];
@@ -59,9 +60,9 @@ export interface ProjectedDevicesActions {
 }
 
 const BUNDLED_RESULT: ProjectedDevicesActions = {
-  pinned: ALL_ENTRIES,
+  pinned: ALL_ENTRIES.filter((id) => BUNDLED_VISIBILITY[id] === "pinned"),
   more: [],
-  hidden: EMPTY_HIDDEN,
+  hidden: new Set(ALL_ENTRIES.filter((id) => BUNDLED_VISIBILITY[id] === "hidden")),
   visibility: BUNDLED_VISIBILITY,
 };
 

@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Item } from "../../lib/types";
+import type { Item, Session } from "../../lib/types";
 import { FakeSocket, SyncHub } from "./sync/fake-hub";
 
 vi.hoisted(() => {
@@ -17,8 +17,9 @@ vi.hoisted(() => {
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 
 const store = await import("../../lib/store");
-const { setToken } = await import("../../lib/api");
+const { ApiError, setToken } = await import("../../lib/api");
 const outbox = await import("../../lib/outbox");
+const outboxAsk = await import("../../lib/outbox-ask");
 const { t } = await import("../../i18n");
 const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
@@ -42,6 +43,8 @@ let stopRechecks: () => void;
 let receipt: (id: string) => Response | Promise<Response>;
 let asked: string[];
 let firstPage: Promise<void> | undefined;
+let interceptItems: ((reply: Response) => Promise<Response>) | undefined;
+let messagePosts: number;
 let seq: number;
 
 async function settled(ms = 0) {
@@ -66,8 +69,12 @@ async function open(older = false) {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const op = /\/ops\/([^/?]+)/.exec(String(input));
     if (op) { asked.push(op[1]); return receipt(op[1]); }
-    if (/\/items\?/.test(String(input))) await firstPage;
-    return hub.fetch(input, init);
+    const path = String(input);
+    if (init?.method === "POST" && path.endsWith("/messages")) messagePosts++;
+    if (/\/items\?/.test(path)) await firstPage;
+    const reply = await hub.fetch(input, init);
+    return interceptItems && path.includes(`/sessions/${MID}/${SID}/items?`) && !path.includes("meta_only=")
+      ? interceptItems(reply) : reply;
   });
   await act(async () => { store.connect(); });
   await settled();
@@ -100,7 +107,7 @@ async function send() {
 let went: Promise<boolean> | undefined;
 async function sendFromAnotherPage() {
   hub.expectSend("send", WORDS);
-  await act(async () => { went = outbox.sendToSession(MID, SID, { text: WORDS }); });
+  await act(async () => { went = outboxAsk.sendToSession(MID, SID, { text: WORDS }); });
   await settled();
 }
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-outbox] button")].find((b) => b.textContent === label)!;
@@ -124,6 +131,7 @@ const ANSWERS = {
   "waits for ultracode": { status: 409, body: { error: "ultracode queued", delivered: "none", code: "ultracode_pending" } },
   kept: { status: 202, body: { delivered: "later" } },
   "switch refused": { status: 409, body: { error: "the launcher is gone", delivered: "none", code: "switch_launcher_missing" } },
+  queued: { status: 200, body: { queued: true } },
   dropped: { cut: true },
   down: { status: 503, body: { error: "restarting" } },
 };
@@ -170,7 +178,8 @@ beforeEach(() => {
   setToken("tok");
   receipt = RECEIPTS["no such send"];
   asked = [];
-  firstPage = went = undefined;
+  firstPage = went = interceptItems = undefined;
+  messagePosts = 0;
   seq = 14;
   stopRechecks = outbox.startOutboxRechecks();
   host = document.createElement("div");
@@ -238,7 +247,7 @@ it("holds for any mix of when it was sent, its answer, its receipt and the words
   let state = 41_269; // a fixed seed: the same mixes every run
   const pick = <T,>(of: readonly T[]) => of[(state = (state * 1_103_515_245 + 12_345) % 2_147_483_648) % of.length];
   for (let i = 0; i < 40; i++) {
-    const how = pick((Object.keys(ANSWERS) as Answer[]).filter((a) => a !== "waits for ultracode")), said = pick(Object.keys(RECEIPTS) as Receipt[]), where = pick(PLACES);
+    const how = pick((Object.keys(ANSWERS) as Answer[]).filter((a) => a !== "waits for ultracode" && a !== "queued")), said = pick(Object.keys(RECEIPTS) as Receipt[]), where = pick(PLACES);
     const when = pick(["caught up", "first page not read", "from another page", "by Retry", "an equal one before it"] as const);
     const mix = `${i}: ${when}, ${how}, receipt: ${said}, the same words: ${where}`;
     let arrive: (() => void) | undefined;
@@ -421,7 +430,7 @@ describe("who keeps a message's id, a line or a page", () => {
     await open();
     let id = "";
     hub.expectSend("send", WORDS);
-    await act(async () => { const kept = outbox.queueToSession(MID, SID, { text: WORDS }); id = kept.id; went = kept.sent; });
+    await act(async () => { const kept = outboxAsk.queueToSession(MID, SID, { text: WORDS }); id = kept.id; went = kept.sent; });
     receipt = () => Promise.reject(new TypeError("Failed to fetch"));
     await answer("dropped");
     expect(await went).toBe(false);
@@ -484,6 +493,132 @@ describe("who keeps a message's id, a line or a page", () => {
     if (!early) await words();
     await settled(1_000);
     expect(shown()).toEqual([]);
+  });
+
+  describe("one that waits in the Agent's queue when nobody here hears its answer any more", () => {
+    const row = (patch: Partial<Session>) => act(async () => {
+      store.upsertSession({ ...store.getState().sessions[MID]!.find((x) => x.session_id === SID)!, status: "working", state: "working", ...patch });
+    });
+    async function queueIt(first = true, onItsWayNow = async () => {}) {
+      if (first) await open();
+      await row({});
+      await settled(200);
+      hub.expectSend("send", WORDS);
+      const box = host.querySelector<HTMLTextAreaElement>("[data-chat-dock] textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, WORDS);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      await settled(100);
+      expect(onItsWay()).toBe(true);
+      await onItsWayNow();
+      await row({ queued: [WORDS] });
+      await settled(500);
+      expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(1);
+    }
+    const leaves = async () => { await row({ queued: [] }); await settled(500); };
+
+    it("hides the queued row as soon as its own id echoes in the transcript, before the queue snapshot clears", async () => {
+      await queueIt();
+      expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(1);
+      // The items push arrives while Session.queued still names the same text (the observed 0.6–1.6 s overlap).
+      await words({ client_msg_id: sentId() });
+      expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(0);
+      expect([...host.querySelectorAll("[data-user-bubble]")].some((el) => el.textContent?.includes(WORDS))).toBe(true);
+      // The stale queue snapshot still arrives later; hiding again stays harmless.
+      await row({ queued: [WORDS] });
+      expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(0);
+    });
+
+    it("keeps the queued row when the transcript echo carries no message id, waiting for the queue snapshot", async () => {
+      await queueIt();
+      await words();
+      expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(1);
+      await row({ queued: [] });
+      await settled(500);
+      expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(0);
+    });
+
+    it.each(["unsure", "refused", "down", "queued"] as const)("is only in the queue, and gone with its own line (%s)", async (how) => {
+      await queueIt();
+      await act(async () => chooseManager("other"));
+      receipt = RECEIPTS["not sure"];
+      await answer(how);
+      await settled(20_000);
+      expect(shown()).toEqual([]);
+      await words({ client_msg_id: sentId() });
+      await leaves();
+      expect(shown()).toEqual([]);
+    });
+
+    it.each((["unsure", "queued"] as const).flatMap((how) => ([["went in", WAITS], ["not sure", WAITS], ["no such send", LOST]] as const).flatMap(([said, want]) =>
+      (["before", "after"] as const).map((when) => [how, said, when, want] as const))))("ends as its receipt says once it left without a line (%s, %s, left %s the answer)", async (how, said, when, want) => {
+      await queueIt();
+      await act(async () => chooseManager("other"));
+      receipt = RECEIPTS[said];
+      if (when === "before") await leaves();
+      await answer(how);
+      if (when === "after") await leaves();
+      await settled(420_000);
+      expect(shown()).toEqual([want]);
+    });
+
+    // The queue had it, so the hub has it: what the bubble says is the same whether this page still hears the answer or not.
+    const here = ["stays", "another assistant is chosen"] as const;
+    const maybeSwitch = async (who: (typeof here)[number]) => { if (who !== "stays") await act(async () => chooseManager("other")); };
+
+    it.each(here.flatMap((who) => ([["read", []], ["no such send", [LOST]]] as const).map(([said, want]) => [who, said, want] as const)))(
+      "has its receipt read by itself also when this page read one before (%s, %s)", async (who, said, want) => {
+      await open();
+      const earlier = crypto.randomUUID();
+      receipt = RECEIPTS["not sure"];
+      await act(async () => outbox.keepFailed(MID, SID, { id: earlier, text: "An earlier one", images: [], at: Date.now() }, new TypeError("Failed to fetch")));
+      await settled(3_000);
+      await act(async () => outbox.discardOutbox(MID, SID, earlier));
+      await queueIt(false);
+      await maybeSwitch(who);
+      receipt = RECEIPTS[said];
+      await answer("queued");
+      await leaves();
+      await settled(66_000); // it says so 60 s after it left the queue
+      expect(shown()).toEqual(want);
+    });
+
+    // Whenever another assistant is chosen, and in whatever order the rest comes, the chat shows what it shows without that.
+    const moments = ["never", "before the queue shows it", "while it waits", "once it left"] as const;
+    const orders = moments.flatMap((when) => (["queued", "unsure"] as const).flatMap((how) => (["before", "after"] as const).flatMap((left) =>
+      (["no line", "an untied line"] as const).flatMap((then) => (["not sure", "cannot be read", "no such send"] as const).map((said) => [when, how, left, then, said] as const)))));
+    it.each(orders)("another assistant chosen %s; answer %s, left the queue %s it, then %s, receipt %s", async (when, how, left, then, said) => {
+      const at = async (moment: (typeof moments)[number]) => { if (when === moment) await act(async () => chooseManager("other")); };
+      await queueIt(true, () => at("before the queue shows it"));
+      await at("while it waits");
+      receipt = RECEIPTS[said];
+      if (left === "after") await answer(how);
+      expect(shown()).toEqual([]);
+      expect(host.querySelectorAll("[data-queue-row]")).toHaveLength(1);
+      await leaves();
+      await at("once it left");
+      if (then !== "no line") await words();
+      if (left === "before") await answer(how);
+      const want = then !== "no line" ? [] : said === "no such send" ? [LOST] : [WAITS];
+      await settled(66_000); // its receipt is asked 60 s after it left
+      expect(shown()).toEqual(want);
+      await row({ status: "idle", state: "idle", updated_at: new Date().toISOString() });
+      await settled(5_000);
+      expect(shown()).toEqual(want);
+    });
+
+    it("goes when another account signs in", async () => {
+      await queueIt();
+      await act(async () => setToken("another"));
+      await settled();
+      await answer("unsure");
+      await leaves();
+      await settled(20_000);
+      expect(shown()).toEqual([]);
+      expect(store.getState().outbox[`${MID}/${SID}`] ?? []).toEqual([]);
+    });
   });
 
   it("one of the account that was signed in before goes from the chat, and is not kept as the new one's", async () => {
@@ -621,6 +756,83 @@ describe("the same words in the chat take nothing from what a failed send says",
   });
 });
 
+describe("receipt recovery at a request boundary", () => {
+  it.each(["same chat", "another chat", "signed out"])("handles an old in-flight transcript in %s", async (destination) => {
+    await open();
+    await send();
+    let release: () => void = () => {};
+    let reads = 0;
+    interceptItems = async (reply) => {
+      if (++reads === 1) await new Promise<void>((resolve) => { release = resolve; });
+      return reply;
+    };
+    receipt = (id) => operation(id, "pending");
+    try {
+      await answer("unsure");
+      expect(asked).toEqual([sentId()]);
+      expect(reads).toBe(1);
+      const otherId = crypto.randomUUID();
+      await act(async () => {
+        outbox.keepFailed(MID, SID, { id: otherId, text: "A different failed send", images: [], at: Date.now() },
+          new ApiError(400, "Refused", { delivered: "none" }));
+      });
+      hub.apply({ append: [line(12, "user", WORDS, 0, { client_msg_id: sentId() }), line(13, "assistant", "New server reply")] });
+      receipt = RECEIPTS["went in"];
+      await settled(5_100);
+      expect(asked).toEqual([sentId(), sentId()]);
+      expect(reads).toBe(1);
+      if (destination === "another chat") await act(async () => root.render(<ChatView mid={MID} sid="other-sid" />));
+      if (destination === "signed out") await act(async () => {
+        setToken("");
+        store.reset();
+        root.render(null);
+      });
+      await act(async () => release());
+      await settled(500);
+      expect(messagePosts).toBe(1);
+      if (destination === "same chat") {
+        expect(reads).toBe(2);
+        expect(host.textContent).toContain("New server reply");
+        expect(outbox.outboxEntry(MID, SID, sentId())).toBeUndefined();
+        expect(outbox.outboxEntry(MID, SID, otherId)).toMatchObject({ state: "failed" });
+      } else {
+        expect(reads).toBe(1);
+        expect(host.textContent).not.toContain("New server reply");
+      }
+    } finally { release(); }
+  });
+
+  it.each(["foreground", "pending", "unknown"])("persists and shows stopped receipt checks after %s", async (signal) => {
+    await open();
+    await send();
+    receipt = (id) => operation(id, "pending");
+    await answer("unsure");
+    const id = sentId();
+    expect(asked).toEqual([id]);
+    if (signal === "foreground") {
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+        vi.setSystemTime(NOW + 21 * 60_000);
+        visibility.mockReturnValue("visible");
+        await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+        await settled(500);
+      } finally { visibility.mockRestore(); }
+      expect(asked).toEqual([id]);
+    } else {
+      vi.setSystemTime(NOW + 21 * 60_000);
+      receipt = (op) => operation(op, signal);
+      await press(t("chat-outboxbubbles.check"));
+      expect(asked).toEqual([id, id]);
+    }
+    expect(outbox.outboxEntry(MID, SID, id)).toMatchObject({ id, text: WORDS, autoCheckStopped: true, checkFailed: true });
+    expect(JSON.parse(localStorage.getItem(`outbox-msg:${MID}/${SID}/${id}`)!)).toMatchObject({ id, text: WORDS, autoCheckStopped: true });
+    expect(button(t("chat-outboxbubbles.resend"))).toBeTruthy();
+    expect(host.querySelector("[data-outbox]")?.textContent).toContain(t("chat-outboxbubbles.may_repeat"));
+    expect(messagePosts).toBe(1);
+  });
+});
+
 describe("a send the hub never answered", () => {
   it("says it could not connect, with Retry and nothing turning, until the hub says it has no such send", async () => {
     await open();
@@ -656,16 +868,21 @@ describe("a send the hub never answered", () => {
     await send();
     receipt = () => Promise.reject(new TypeError("Failed to fetch"));
     await answer("dropped");
-    const focus = async () => { await act(async () => window.dispatchEvent(new Event("focus"))); await settled(500); };
-    await focus();
-    expect(asked).toHaveLength(1); // five seconds' pause after the first, then ten
-    await settled(5_000);
-    for (let i = 0; i < 6; i++) await focus();
-    expect(asked).toHaveLength(2);
+    const checks = asked.length;
+    const cooled = outbox.outboxEntry(MID, SID, sentId());
+    expect(checks).toBeGreaterThan(0);
+    expect(cooled?.autoCheckCount).toBe(checks);
+    const due = cooled!.nextAutoCheckAt!;
+    await act(async () => {
+      for (let i = 0; i < 3; i++) window.dispatchEvent(new Event("focus"));
+    });
+    await settled();
+    expect(asked).toHaveLength(checks);
     receipt = RECEIPTS["went in"];
     await act(async () => window.dispatchEvent(new Event("online")));
-    await settled(500);
-    expect(asked).toHaveLength(3);
+    await settled(250);
+    expect(Date.now()).toBeLessThan(due);
+    expect(asked).toHaveLength(checks + 1);
     expect(shown()).toEqual([WAITS]);
   });
 

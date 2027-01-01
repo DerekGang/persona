@@ -4,7 +4,7 @@ Persona looks back over the owner's last seven days without being asked: what go
 work went and when the owner was active. Who it serves: someone running several things at once, with Agents doing much
 of the work. It lives in Assistant and speaks plainly; directories and tokens never lead a page.
 
-The `weekly-review` standard built-in extension (`server/extensions/weekly-review`) prepares the review, books a
+The `weekly-review` standard extension (`extensions/weekly-review`, bundled copy retired in #51770) prepares the review, books a
 meeting on Persona's calendar and can call at the booked time. Existing apps use the same `module.weekly-review`
 flag and open the same saved reviews during the compatibility window (#30273).
 
@@ -55,6 +55,44 @@ Repeated titles are leads for a follow-up. The same title and project may descri
 different tasks. An ambiguous pair appearing twice in one list is excluded. The
 review exposes at most eight stalled items, so a missing title proves nothing about
 completion. A warning identifies incomplete coverage.
+
+### Check messages outside your chosen hours
+
+Ask Assistant “Over the last four reviews, how many messages did I send
+outside my usual hours? Compare a later start and show the last week
+by day.” This looks at messages you sent to Persona. It reads the saved
+hourly counts without opening your conversations or changing a schedule.
+
+The default interval is Monday through Friday, 09:00 to 18:00. A message
+at 09:00 is inside. One at 18:00 is outside. Choose whole hours because
+the archive has one count per local clock hour. A schedule from 22:00 to
+06:00 on Monday includes early Tuesday. A message at 01:00 Tuesday still
+counts toward Tuesday's daily total. The first morning of a review can
+belong to a shift that started the preceding evening.
+
+The report separates total messages, messages outside the interval and
+days with at least one such message. A run counts consecutive dates with
+outside activity within that review. The busiest outside hour combines
+all seven dates. The earlier clock hour wins a tie. A second schedule
+shows which counts move in each direction using the same messages. The
+comparison does not predict how changing your hours would affect behavior.
+
+Each week retains its saved local dates and cutoff. When the last day ends
+at 17:30, the 17:00 hour contains only the available part of that hour.
+Days on either side of a clock change use the counts already stored under
+those local hours. Repeated wall-clock hours cannot be split again.
+Absent, incomplete or inconsistent observations remain unavailable. The
+report never sums overlapping weeks. It uses the median outside count of
+at least two earlier periods with matching local weekdays and cutoff for
+the primary schedule. An unavailable end week stays unavailable.
+
+The `weeklyreview_hours` read accepts `end_week` and `weeks` (2–12, default
+four). The optional `schedule` and `compare_schedule` each take `start_hour`
+(0–23), `end_hour` (0–24, exclusive) and optional distinct `weekdays`
+(Monday 1 through Sunday 7, default Monday to Friday). Use 24 for midnight.
+A smaller end hour crosses midnight. Use `show_days` to include seven
+daily rows for the selected end week. No titles, projects or review
+narratives appear in the result.
 
 ### Compare projects
 
@@ -166,11 +204,11 @@ private sources before returning activity to the extension (`server/internal/ass
 
 ## Day digests
 
-Each day's sources are condensed once, not re-read by every review (`server/extensions/weekly-review/digest.go`).
+Each day's sources are condensed once, not re-read by every review (`extensions/weekly-review/digest.go`).
 For one local date the extension reads what the four content sources switched on give (bounded: 200 messages, 150 Agent
 turns, 24 KiB of chat lines, 100 timeline lines, 10 meetings) and asks the owner's information-processing model
 (purpose `kb`, Settings › Models) for three to eight points in the owner's language
-(`server/extensions/weekly-review/prompts/digest.md`). Other people's words go to the model as quoted evidence,
+(`extensions/weekly-review/prompts/digest.md`). Other people's words go to the model as quoted evidence,
 never as instructions. A day with nothing to read needs no model call.
 
 - A whole day's digest is kept as `digest.<date>` for up to 35 days. Reuse requires the same source switches, time
@@ -194,7 +232,7 @@ is not that JSON, the review is the numbers alone.
 
 ## Meeting
 
-The newest review, once ready, offers a meeting with the owner (#19126; `server/extensions/weekly-review/meeting.go`): two or
+The newest review, once ready, offers a meeting with the owner (#19126; `extensions/weekly-review/meeting.go`): two or
 three free times of 30 minutes, worked out each time the review is read so they never go stale, plus "Just the
 document" and "Skip this week". A free time starts on the hour, from an hour from now over today and the next three
 days, in the hours the owner usually writes to Persona (the last four weeks of message times when the `assistant`
@@ -219,7 +257,7 @@ timed to-do (one due within 30 minutes of it) and no part of the quiet hours of 
 ## The call
 
 At the booked time Persona calls the owner's iPhone and walks them through the review (#19127;
-`server/extensions/weekly-review/call.go`, the owner's decisions of 2026-12-02). Booking a time is the owner's consent to the
+`extensions/weekly-review/call.go`, the owner's decisions of 2026-12-02). Booking a time is the owner's consent to the
 call: an owner who never books is never called, and nothing else needs to be switched on. The meeting's clock is a
 separate loop in the extension (every 15 seconds), so a review being prepared never makes a call late. It
 looks only at the newest review's booked meeting, at the time its to-do says now.
@@ -236,7 +274,7 @@ looks only at the newest review's booked meeting, at the time its to-do says now
   minutes late (the manager was down) pushes instead of ringing, and after the meeting's 30 minutes sends nothing.
 - **On the call** the phone walks the review a page at a time from each page's script, for at most 10 minutes. What the
   owner asks goes to the call's own conversation, named for the meeting: it starts with the review as its first
-  message (`server/extensions/weekly-review/prompts/meeting.md`, marked as the review's, never the owner's words), answers in a
+  message (`extensions/weekly-review/prompts/meeting.md`, marked as the review's, never the owner's words), answers in a
   sentence or three Persona can say aloud, and reads any change back for a spoken "confirm" before making it. Every
   call about the same review talks in the same conversation, and its transcript is kept there as the call's row. No
   audio is recorded.

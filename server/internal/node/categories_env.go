@@ -3,22 +3,21 @@ package node
 import (
 	"cmp"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
 // The information categories of an assistant process's conversation (#13246, docs/extensions/extensions.md
 // "Assistant"): next to PERSONA_SPACE and PERSONA_TRACK_KIND, the process gets PERSONA_CATEGORIES. Pure normalization,
 // env extraction and strictness rules live in internal/node/assistant/categories.go; this file keeps only Node's lock
-// and per-session state map.
+// and per-session state map. An idle process restarts when its categories become stricter. A working Claude process whose
+// Bash commands read them live (updateLiveCategories) takes them in place, so background work never holds a message back;
+// any other one refuses the message.
 
-const categoriesEnv = nodeassistant.CategoriesEnv
-
-// sessionCategoriesState is the last manager-attested categories state for one assistant conversation.
-type sessionCategoriesState struct {
-	value string
-	known bool
-}
+// categoriesEnv is the variable, and categoriesFileEnv the file a Claude process's Bash commands read it from.
+const categoriesEnv, categoriesFileEnv = nodeassistant.CategoriesEnv, nodeclient.CategoriesFileEnv
 
 func categoriesValue(cats []string) (string, bool) { return nodeassistant.CategoriesValue(cats) }
 
@@ -28,13 +27,13 @@ func (n *Node) setSessionCategories(id string, cats *[]string, unknown bool) {
 	if id == "" || (!unknown && cats == nil) {
 		return
 	}
-	var st sessionCategoriesState
+	var st agentexec.CategoriesState
 	if !unknown && cats != nil {
-		st.value, st.known = categoriesValue(*cats)
+		st.Value, st.Known = categoriesValue(*cats)
 	}
 	n.mu.Lock()
 	if n.assistantState.assistantCategories == nil {
-		n.assistantState.assistantCategories = map[string]sessionCategoriesState{}
+		n.assistantState.assistantCategories = map[string]agentexec.CategoriesState{}
 	}
 	n.assistantState.assistantCategories[id] = st
 	n.mu.Unlock()
@@ -48,15 +47,15 @@ func (n *Node) failClosedUnattestedSessionCategories(id string) {
 	}
 	n.mu.Lock()
 	if n.assistantState.assistantCategories == nil {
-		n.assistantState.assistantCategories = map[string]sessionCategoriesState{}
+		n.assistantState.assistantCategories = map[string]agentexec.CategoriesState{}
 	}
 	if _, ok := n.assistantState.assistantCategories[id]; !ok {
-		n.assistantState.assistantCategories[id] = sessionCategoriesState{}
+		n.assistantState.assistantCategories[id] = agentexec.CategoriesState{}
 	}
 	n.mu.Unlock()
 }
 
-func (n *Node) processCategoriesLocked(cwd, session string) sessionCategoriesState {
+func (n *Node) processCategoriesLocked(cwd, session string) agentexec.CategoriesState {
 	key := assistantPrepareDir(cwd)
 	if session != "" {
 		if st, ok := n.assistantState.assistantCategories[session]; ok {
@@ -64,45 +63,58 @@ func (n *Node) processCategoriesLocked(cwd, session string) sessionCategoriesSta
 		}
 	}
 	prep := n.assistantPrepared[key]
-	return sessionCategoriesState{value: prep.categories, known: prep.categoriesKnown}
+	return agentexec.CategoriesState{Value: prep.categories, Known: prep.categoriesKnown}
 }
 
 func (n *Node) processCategories(cwd, session string) (string, bool) {
 	n.mu.Lock()
 	st := n.processCategoriesLocked(cwd, session)
 	n.mu.Unlock()
-	return st.value, st.known
+	return st.Value, st.Known
 }
 
-func categoriesFromEnv(env []string) sessionCategoriesState {
+func categoriesFromEnv(env []string) agentexec.CategoriesState {
 	v, ok := nodeassistant.CategoriesFromEnv(env)
-	return sessionCategoriesState{value: v, known: ok}
+	return agentexec.CategoriesState{Value: v, Known: ok}
 }
 
-func categoriesStricter(have, want sessionCategoriesState) bool {
-	return nodeassistant.CategoriesStricter(have.value, have.known, want.value, want.known)
+func categoriesStricter(have, want agentexec.CategoriesState) bool {
+	return nodeassistant.CategoriesStricter(have.Value, have.Known, want.Value, want.Known)
 }
 
-func (n *Node) categoriesStale(p *assistantProc, cwd string) bool {
-	if p == nil || p.guest {
+// noteLiveCategories: the SessionStart hook of the process that owns file made its Bash commands read them from it.
+func noteLiveCategories(file string) {
+	nodeassistant.EachLive(func(p *nodeassistant.Process) bool {
+		if file != "" && p.StartedWith().CategoriesFile == file {
+			p.ReadsCategoriesLive()
+		}
+		return true
+	})
+}
+
+// updateLiveCategories gives the commands p starts from now on the categories its conversation has now, without a new
+// process, and reports whether they have them. False: p's commands do not read them live (an older hook, Codex, Windows).
+func (n *Node) updateLiveCategories(p *nodeassistant.Process, cwd string) bool {
+	n.mu.Lock()
+	want := n.processCategoriesLocked(cmp.Or(cwd, p.StartedWith().Cwd), p.ID())
+	n.mu.Unlock()
+	return p.GiveCategories(want)
+}
+
+func (n *Node) categoriesStale(p *nodeassistant.Process, cwd string) bool {
+	if p == nil || p.StartedWith().Guest {
 		return false
 	}
 	n.mu.Lock()
-	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
+	want := n.processCategoriesLocked(cmp.Or(cwd, p.StartedWith().Cwd), p.ID())
 	n.mu.Unlock()
-	return categoriesStricter(p.categories, want)
+	return categoriesStricter(p.CurrentCategories(), want)
 }
 
-func (n *Node) categoriesStaleSpareLocked(p *assistantProc) bool {
-	if p == nil || p.guest {
-		return false
-	}
-	return p.categories != n.processCategoriesLocked(p.cwd, "")
-}
-
-func (n *Node) categoriesChangeWord(p *assistantProc, cwd string) string {
+func (n *Node) categoriesChangeWord(p *nodeassistant.Process, cwd string) string {
 	n.mu.Lock()
-	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
+	want := n.processCategoriesLocked(cmp.Or(cwd, p.StartedWith().Cwd), p.ID())
 	n.mu.Unlock()
-	return runtimeextras.CategoriesChangeWord(p.categories.value, p.categories.known, want.value, want.known, categoriesStricter(p.categories, want))
+	have := p.CurrentCategories()
+	return runtimeextras.CategoriesChangeWord(have.Value, have.Known, want.Value, want.Known, categoriesStricter(have, want))
 }

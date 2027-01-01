@@ -41,7 +41,7 @@ func syncTrackedTx(ctx context.Context, tx pgx.Tx, ids []string) ([]string, erro
 	rows, err := tx.Query(ctx, `WITH drift AS (
 			SELECT i.todo_id, i.tracked_project AS was, t.created_at IS DISTINCT FROM i.todo_created_at AS gone,
 				t.id IS NOT NULL AS present, t.project, `+trackedDigest+` AS digest
-			FROM project_todo_instances i LEFT JOIN todos t ON t.id = i.todo_id
+			FROM project_todo_instances i LEFT JOIN `+todosTable+` t ON t.id = i.todo_id
 			WHERE i.todo_id = ANY($1) AND NOT i.closed AND (t.created_at IS DISTINCT FROM i.todo_created_at
 				OR `+trackedDigest+` IS DISTINCT FROM i.tracked_digest)
 			ORDER BY i.todo_id FOR UPDATE OF i
@@ -63,11 +63,14 @@ func syncTrackedTx(ctx context.Context, tx pgx.Tx, ids []string) ([]string, erro
 }
 
 // lockTodosTx locks the to-do rows ids FOR SHARE in the given (id) order and syncs their instances.
+// The locks go out in one batch, a statement a row: that keeps their order.
 func lockTodosTx(ctx context.Context, tx pgx.Tx, ids []string) error {
+	b := &pgx.Batch{}
 	for _, id := range ids {
-		if _, err := lockTodoShare(ctx, tx, id); err != nil {
-			return err
-		}
+		b.Queue(`SELECT 1 FROM `+todosTable+` WHERE id = $1 FOR SHARE`, id)
+	}
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return err
 	}
 	_, err := syncTrackedTx(ctx, tx, ids)
 	return err

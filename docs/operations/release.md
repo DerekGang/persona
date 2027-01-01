@@ -487,7 +487,7 @@ curl -fsSL <publish.site_url>/install.sh | sh   # install to ~/.persona/bin/pers
   (a non-empty environment `PERSONA_UPDATE_URL`, then the config's `publish.update_url` as written, e.g. a GitHub repository's `releases/latest/download`, else `<publish.site_url>/dl`; the script notes when the binaries look somewhere other than the site it publishes to; a hub's `hub.json` `update.url` replaces it at run time, `docs/operations/hub-update.md` ("Update source")). `install.sh` is rendered from that same update base, so its downloads and the binaries' update checks cannot silently select different feeds. For GitHub's moving Latest base, the installer reads `latest.json` once and pins `SHA256SUMS` and every archive to that version's immutable tag:
   - **Web bundled into the binary** (`server/internal/hub/webdist`, `go:embed`): the hub uses it when the hub machine has no `~/.persona/web`; otherwise it still uses the directory.
     The plain copy is privacy-scanned first, then its hashed assets and `third-party-licenses.txt` are kept gzipped (`go run ./internal/webasset/precompress`); the script stops if none are, or if a compressible asset of 1 KB or more is left plain. The first screen's brotli copies (`name.br`) come from `npm run build` and stay as they are (`docs/web/web.md` "Precompressed assets").
-  - **Only redistributable skills are embedded**: the five Persona built-in skills (`persona-work`, `persona-office`, `persona-settings`, `persona-views`, `persona-machine-ops`) are embedded in every binary. The skill connecting to the Lark gateway was copied from a private upstream repository (GPL-3.0) and cannot be redistributed, so it is not embedded; it ships through the Lark extension, and user skills live in `~/.persona/skills/` on each machine,
+  - **Only redistributable skills are embedded**: the four Persona built-in skills (`persona-work`, `persona-settings`, `persona-views`, `persona-machine-ops`; `persona-office` ships through the optional official `office` extension) are embedded in every binary. The skill connecting to the Lark gateway was copied from a private upstream repository (GPL-3.0) and cannot be redistributed, so it is not embedded; it ships through the Lark extension, and user skills live in `~/.persona/skills/` on each machine,
     so there is only one binary, used by our own hub too (`docs/operations/hub-update.md`). The script ensures the binary only contains skills registered as redistributable (`scripts/release/check_bundle_skills.py`).
     The tags are the one line of `server/build-tags.txt`. No persona file builds differently with any of its tags (`TestOneBuild`). Its `public` marker only tells the privacy scan the binary is a release build, and the scan accepts exactly that line.
     Its `ts_omit_` tags leave out the tailscale.com features persona never uses (SSH server, web client, debug pages and metrics, and others), which makes `personad`, `persona-manager` and `persona-node` 4.6–4.8 MB smaller on linux/amd64 and leaves less to initialize at each start.
@@ -535,6 +535,29 @@ curl -fsSL <publish.site_url>/install.sh | sh   # install to ~/.persona/bin/pers
 3. Only after every required platform check passes does the protected merge job squash-merge that release PR with the administrator's `RELEASE_PR_TOKEN`. The ordinary PR watcher never merges a `release:` PR, and the main ruleset requires `All available release-PR checks passed`; an unrelated or direct merge cannot bypass the platform gate. The merge gate also requires the exact successful check and unexpired verification artifact; the merge job is restricted to an administrator-authored, same-repository release PR and verifies its unchanged head again. A different merger is a hard publication failure, not an identity to whitelist. Squash creates a new main SHA: the `push` run of `release-pr.yml` then resolves the merged PR and its pinned target commit and **rebuilds and reverifies that exact pinned target on every platform**. A successful PR head is never treated as proof for the squash result.
 4. Only after the post-merge run succeeds does `release-publish.yml` start through `workflow_run`. It rereads the merged PR, resolves its pinned target commit from `.github/release-prs/<version>.json`, requires both the merged release PR commit and its pinned target commit to remain ancestors of the current `main`, and verifies the new plan (`commit` and `merge_commit`) and every artifact digest. Ordinary PRs may merge during that build: they do not replace the release source, and the tag remains bound to the verified pinned target commit, never to a later `main` tip. It then creates the immutable annotated tag once at that exact pinned target commit. An existing tag for another source is a hard failure, never moved. The existing tag-triggered `release.yml` builds the container and creates the stable/prerelease GitHub Release. The publication job uploads the verified artifacts, compares remote SHA-256, independently downloads and compares every artifact, and only then advances the beta pointer. Stable `releases/latest` and stable metadata never come from a beta PR.
 5. TestFlight and release attachments are separate results. A completed release PR does not deploy the production Hub/site, submit an App Store production version or install on a phone. Repeating a failed publication is an administrator-only `release-publish` dispatch for the same merged release PR and its verified merge commit, which must remain an ancestor of current main; it never selects another source.
+
+### Stable release notes for Hubs on v0.25.0 and v0.26.0
+
+Before preparing the next stable release notes, check whether the target commit descends from
+v0.25.0 (`6db17b5246b5`) and v0.26.0 (`badd1b9f41a3`).
+[v0.27.0](https://github.com/nwverse/persona/releases/tag/v0.27.0) was built from `main` and lists neither commit in `ancestors`.
+The **running** Hub decides whether to install automatically. Neither old version reads
+[`supersedes`](hub-update.md#no-regression-2026-11-02-454), so listing those commits there cannot lift the hold.
+
+If the release owner chooses the manual recovery in [#44678](https://github.com/nwverse/persona/issues/44678),
+confirm that the stable target is on `main` and supports a direct upgrade. Include only versions missing
+from `ancestors`. Start the release PR descriptor's `notes` with a notice like this:
+
+> **Persona server v0.25.0 or v0.26.0? Update once by hand.** If you used the installer and follow the
+> stable channel, the update appears but won't install automatically. Open **Settings › Persona server**,
+> select **Check for updates**, then **Update Persona server** (**Update Hub** on some clients).
+> Follow the prompts. After the restart, check that the new version is running. If enabled, automatic
+> updates can resume for later compatible releases.
+
+In the generated `latest.json`, confirm the affected versions against the six-byte entries in the
+base64-decoded `ancestors` list. Check that the notice appears in `notes` after any required
+[bridge instructions](hub-update.md#pin-this-message-first-in-manifestnotes-and-release-notes).
+After publication, verify it in the stable GitHub Release body as well. This checklist does not publish the notice.
 
 ### Protected environment
 
@@ -586,6 +609,29 @@ The same workflow attaches the Electron desktop packages (`docs/desktop/desktop.
 - Prerelease `vX.Y.Z-beta.N` tags publish signed desktop packages when the same signing prerequisites exist. electron-updater reads the prerelease channel (`beta.yml` / `beta-mac.yml`); stable packages continue to read `latest.yml` / `latest-mac.yml` and never opt into prereleases. The prerelease's own immutable Release owns its metadata. Other prerelease spellings and manual dispatches publish no desktop packages.
 - If a desktop job fails after the Release was created, rerun the failed jobs for the same tag; uploads replace assets of the same name. The hub image and the Release itself are not affected by a desktop failure.
 - After the first signed release, check on a real Mac and a real Windows PC that an installed older version offers "Restart to update" and reopens as the new one. That path is not covered by any automated test (the update test uses an unsigned build and a local feed).
+
+### Update the Homebrew tap after a stable release
+
+When the [macOS packages](getting-started.md#homebrew-on-macos) are available in
+`nwverse/tap`, check out the tap on a new branch. From the Persona repository, use the
+GitHub CLI to prepare a local change for one published stable tag. For example, with
+a tap checkout next to this repository, run
+
+```sh
+python3 scripts/operations/homebrew_release.py v0.28.0 ../homebrew-tap
+git -C ../homebrew-tap diff --check
+git -C ../homebrew-tap diff
+```
+
+The command downloads the universal DMG and both Darwin `personad` archives. To reuse
+the exact downloads, append `--downloads <directory>`. It reads the tag's release metadata
+from GitHub in either case and compares the SHA-256 of each file with its asset digest.
+A missing desktop build, a beta, a downgrade or a changed checksum at the same version
+stops the update before either recipe is written.
+
+Review the version and checksum changes, test the CLI and cask on a Mac and open a PR
+in the tap. The command only edits the local recipes. It needs no write access to GitHub
+and runs independently of publishing Persona.
 
 ### Private version-tag consumers
 

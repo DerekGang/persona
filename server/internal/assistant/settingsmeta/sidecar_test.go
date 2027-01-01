@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/settings/permissions"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -46,7 +47,7 @@ func TestManagerCatalogCoverage(t *testing.T) {
 }
 
 func TestPermissionTierMetadata(t *testing.T) {
-	entry := settings.ManagerEntry(settings.PermissionTierKey, nil)
+	entry := settings.ManagerEntry(permissions.PermissionTierKey, nil)
 	view, _ := New(true).View()
 	want := assistantwire.SettingMetadata{
 		Key: "assistant.permission_tier", Scope: account, Exposure: advanced, Risk: high,
@@ -77,5 +78,38 @@ func TestViewIsDetached(t *testing.T) {
 	second, _ := sidecar.View()
 	if second.Entries[0] != entry || second.CatalogHash != first.CatalogHash {
 		t.Fatal("changing the caller's response changed the sidecar")
+	}
+}
+func TestAgentMemorySearchMetadata(t *testing.T) {
+	view, ok := New(true).View()
+	if !ok || !slices.Contains(settings.CatalogKeys(), settings.AgentMemorySearchKey) {
+		t.Fatal("missing manager setting")
+	}
+	n := 0
+	for _, e := range view.Entries {
+		if e.Key != settings.AgentMemorySearchKey {
+			continue
+		}
+		n++
+		if e.Default != off || e.Exposure != advanced || e.Scope != account || e.Risk != high || e.Impact == "" {
+			t.Fatalf("metadata: %+v", e)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("found %d settings", n)
+	}
+}
+
+func TestHideDispatchedAgentsMetadata(t *testing.T) {
+	view, ok := New(true).View()
+	if !ok {
+		t.Fatal("sidecar is not available after opt-in")
+	}
+	want := assistantwire.SettingMetadata{
+		Key: settings.HideDispatchedAgentsKey, Scope: account, Exposure: basic, Risk: low, Default: on,
+		Impact: settings.ManagerEntry(settings.HideDispatchedAgentsKey, nil).About,
+	}
+	if !slices.Contains(view.Entries, want) {
+		t.Errorf("missing expected metadata: %+v", want)
 	}
 }

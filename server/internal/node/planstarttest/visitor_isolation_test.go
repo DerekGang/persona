@@ -627,7 +627,7 @@ func TestVisitorAssistantIsolationReloadAndOwnerParity(t *testing.T) {
 		Visitor bool `json:"visitor"`
 	}
 	if json.Unmarshal(rawSaved, &persisted) != nil || !persisted.Visitor {
-		t.Fatalf("persisted sessionState for %s missing visitor=true: %s", visID, rawSaved)
+		t.Fatalf("persisted session record for %s missing visitor=true: %s", visID, rawSaved)
 	}
 
 	// 3. Owner assistant start on the exact same node adopts/runs with owner built-ins and auto-memory intact.
@@ -785,6 +785,7 @@ func TestVisitorRefusesDisallowedOperationsAndLogsUnisolatedRuntimes(t *testing.
 		{"session.switch", "session.switch", map[string]any{"session_id": visID, "launcher": "codex", "from": "claude"}},
 		{"session.modes launcher", "session.modes", map[string]any{"session_id": visID, "launcher": "codex"}},
 		{"session.modes bypass", "session.modes", map[string]any{"session_id": visID, "permission_mode": "bypassPermissions"}},
+		{"checkpoint.preview", "checkpoint.preview", map[string]any{"session_id": visID, "turn": 1, "cwd": h.cwd}},
 		{"checkpoint.restore", "checkpoint.restore", map[string]any{"session_id": visID, "turn": 1, "cwd": h.cwd}},
 		{"checkpoint.fork", "checkpoint.fork", map[string]any{"session_id": visID, "turn": 1, "cwd": h.cwd, "branch": "b"}},
 	}
@@ -2114,7 +2115,7 @@ func TestVisitorAnswerUnderOwnerAgySessionLeavesItRunning(t *testing.T) {
 	}
 }
 
-// Nit 2: visitor Codex assistant conversations set assistantProc.visitor at spawn time so they are exempt
+// Nit 2: visitor Codex assistant conversations are marked a visitor's at spawn time so they are exempt
 // from #38658's Space decisions_query requirement, while owner Space conversations on Codex stay refused.
 func TestVisitorCodexSpaceToolsExemption(t *testing.T) {
 	for _, visitor := range []bool{false, true} {

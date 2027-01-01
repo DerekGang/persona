@@ -243,7 +243,7 @@ func TestKeptStartTabWithAnAgentStays(t *testing.T) {
 	}
 	n.mu.Lock()
 	until := n.keptStarts["w1:p2"].until
-	n.agents["later"] = host.Agent{Agent: "claude", PaneID: "w1:p2"}
+	seedLiveAgent(n, "later", host.Agent{Agent: "claude", PaneID: "w1:p2"})
 	n.mu.Unlock()
 	n.expireKeptStart("w1:p2", until)
 	if got := f.trace("tab.close"); len(got) != 0 {
@@ -344,6 +344,7 @@ func TestStartTypesARejectedLineAgain(t *testing.T) {
 	n, f, home := herdrNode(t)
 	watchShell(n)
 	withStartWaits(n, time.Minute, time.Minute)
+	n.readyPoll = 20 * time.Millisecond
 	n.shellQuiet = 200 * time.Millisecond
 	newShellTab(f, "zsh")
 	eatenHead(f, "w1:p2", func(try int) bool { return try == 1 })

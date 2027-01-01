@@ -44,7 +44,7 @@ import type { TaskGlance } from "../../lib/task-glance";
 import { rowGlance } from "../../features/tasks/glance";
 import { startFailurePlain } from "../../lib/start-failure";
 import { beingStarted, startFailureCodeLine } from "../../lib/start-retry";
-import { todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";
+import { closedCoreDetailVersion, todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
 import { projectTasksBoardToolbar, TASKS_OPEN_DETAIL } from "../tasks/tasks-board-toolbar-placements";
@@ -84,7 +84,7 @@ function TaskOverview({ todo, glance, action, hideOrigin, verification, children
 export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string; manager?: string; agent?: TaskPanelAgent; onClose: () => void }) {
   const { ChatView } = useChatSurface();
   const listed = useTodo(todoId, manager);
-  const detail = useTodoDetail(todoId, manager ?? listed?.manager);
+  const detail = useTodoDetail(todoId, manager ?? listed?.manager, undefined, closedCoreDetailVersion(listed));
   const todo = todoWithDetail(listed, detail);
   const st = useTaskState(todo);
   const sessions = useStore((s) => s.sessions);
@@ -263,7 +263,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   // Decisions opened in the task panel use the same complete, round-bound action as the tray (without tray-only deferral).
   const stepAction = hasStepAction ? (
     <div className="p-2.5">
-      <NeedsYouBody item={{ kind: "task", key: todo.id, todo, status: st.status, asks: [], countsOpen: true }} nested />
+      <NeedsYouBody item={{ kind: "task", key: todo.id, todo, status: st.status, asks: [], countsOpen: true }} nested collapsible={Boolean(target && !showDetails)} />
     </div>
   ) : null;
   const askRow = (place: string) => stepAction ? <div className={place}>{stepAction}</div> : ask && <TodoAskLine todo={todo} className={cx(place, "px-3 py-2.5")} />;
@@ -296,7 +296,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
       {pipelineRail}
       {detailFeedback}
       <TaskGlanceBand glance={glance} />
-      {askRow("border-b border-line bg-inset px-1")}
+      {askRow("max-h-[45vh] shrink-0 overflow-y-auto overscroll-contain border-b border-line bg-inset px-1")}
     </>
   );
   if (target && compact) {
@@ -362,7 +362,6 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           {supersededInfo && (
             <div data-testid="task-panel-superseded">
               {supersededInfo.todoId && (
-                // opens the covering to-do that superseded this failed start
                 <Button size="sm" tone="secondary" testId="task-panel-superseded-open" onClick={() => openTask(supersededInfo.todoId!)}>
                   {t("todos.open_covering_todo")}
                 </Button>
@@ -382,7 +381,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
                     {t("assistant-task-actions.use_launcher_instead", { launcher: instead })}
                   </Button>
                 )}
-                {/* removes the failed task */}
+                {/* Asks for confirmation before removing the failed task. */}
                 <Button size="sm" icon="trash" onClick={() => removeTaskNow(todo)}>
                   {t("assistant-taskpanel.remove")}
                 </Button>
@@ -511,7 +510,6 @@ export function SubtaskPanelRow({ child, onOpen }: { child: Todo; onOpen?: (chil
   const rowKey = agentRowKey({ live: false, status, lead: task?.lead, todo: true, starting: false });
   const subline = progressLine(child.supervision) || task?.lead?.plan?.current || place(child, task?.lead) || child.done_reason?.trim();
   return (
-    // opens a subtask inside the task side panel
     <button
       type="button"
       data-task-panel-subtask={child.id}
@@ -538,7 +536,6 @@ function AgentSwitch({ agents }: { agents: MenuItem[] }) {
   const pick = useMenu();
   return (
     <>
-      {/* switches between Agents linked to this task */}
       <IconButton icon="chevron" label={t("assistant-taskpanel.switch_agent")} onClick={pick.open} active={Boolean(pick.anchor)} className="-ml-1.5 shrink-0" />
       {pick.anchor &&
         // lists Agents linked to this task

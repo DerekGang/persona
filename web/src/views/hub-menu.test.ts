@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { act, createElement, type ComponentType } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { switchURL, type SavedHub } from "../lib/hubs";
-import { goToHub, hubMenuItems } from "./hub-menu";
+import { goToHub, hubMenuItems, useHubBadges } from "./hub-menu";
 
 const mocks = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("../ui/atoms", () => ({ toast: mocks.toast }));
@@ -18,6 +20,7 @@ function desktop(switchHub: ReturnType<typeof vi.fn>) {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.toast.mockReset();
   vi.stubGlobal("personaDesktop", undefined);
   vi.stubGlobal("location", { href: current.url });
@@ -73,6 +76,15 @@ describe("goToHub", () => {
 
 
 describe("hubMenuItems", () => {
+  it("leaves out the current hub's other addresses in the desktop app", () => {
+    const spare = { url: "https://spare.example", added: 3 };
+    const address = (url: string) => ({ url, source: "paired", enabled: true, online: true, inUse: false });
+    vi.stubGlobal("personaDesktop", { hubGroups: () => [{ url: current.url, current: true, members: 0, addresses: [address(current.url), address(`${spare.url}/`)] }] });
+    expect(hubMenuItems([...hubs, spare], { current: current.url }).map((item) => item.key)).toEqual([`hub:${hub.url}`]);
+    vi.stubGlobal("personaDesktop", undefined);
+    expect(hubMenuItems([...hubs, spare], { current: current.url }).map((item) => item.key)).toEqual([`hub:${hub.url}`, `hub:${spare.url}`]);
+  });
+
   it("preserves menu rows and handles a synchronous custom switch", async () => {
     const onSwitch = vi.fn();
     const items = hubMenuItems(hubs, { current: () => current.url, onSwitch });
@@ -106,5 +118,65 @@ describe("hubMenuItems", () => {
     const navigateTo = vi.fn().mockRejectedValue(new Error("Navigation failed"));
     await hubMenuItems(hubs, { current: current.url, hubs, navigateTo })[0].onSelect?.();
     expect(mocks.toast).toHaveBeenCalledWith("Navigation failed", "error");
+  });
+
+  it("adds only positive normalized hub badge counts", () => {
+    const rows = hubMenuItems(hubs, { current: current.url, badges: { [hub.url]: 4, [current.url]: 9, invalid: 0 } });
+    expect(rows[0]).toMatchObject({ badge: 4, hint: t("hubs.switch") });
+    expect(hubMenuItems(hubs, { current: current.url, badges: { [hub.url]: 0 } })[0]).not.toHaveProperty("badge");
+  });
+});
+
+function renderProbe(Probe: ComponentType) {
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(createElement(Probe)));
+  return root;
+}
+
+describe("useHubBadges", () => {
+  it("shares the empty snapshot with browsers and shells missing the subscription", () => {
+    const read = vi.fn(() => ({ [hub.url]: 4 }));
+    const seen: unknown[] = [];
+    const mount = (bridge?: { hubBadges: typeof read }) => {
+      function Probe() {
+        seen.push(useHubBadges({ bridge }));
+        return null;
+      }
+      const root = renderProbe(Probe);
+      act(() => root.unmount());
+    };
+    mount();
+    mount({ hubBadges: read });
+    expect(seen[0]).toEqual({});
+    expect(seen[0]).toBe(seen[1]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("sanitizes updates, skips equivalent renders and unsubscribes", () => {
+    type Badges = Readonly<Record<string, number>>;
+    let publish: (badges: Badges) => void = () => {};
+    const unsubscribe = vi.fn();
+    const bridge = {
+      hubBadges: () => ({ [hub.url + "/"]: 2, zero: 0, fractional: 1.5, unsafe: Number.MAX_SAFE_INTEGER + 1 }),
+      onHubBadgesChange: (callback: typeof publish) => {
+        publish = callback;
+        return unsubscribe;
+      },
+    };
+    const render = vi.fn(() => useHubBadges({ bridge }));
+    function Probe() {
+      render();
+      return null;
+    }
+    const root = renderProbe(Probe);
+    expect(render).toHaveLastReturnedWith({ [hub.url]: 2 });
+    act(() => publish({ [hub.url]: 2 }));
+    expect(render).toHaveBeenCalledTimes(1);
+    act(() => publish({ [hub.url]: 5 }));
+    expect(render).toHaveLastReturnedWith({ [hub.url]: 5 });
+    act(() => publish({}));
+    expect(render).toHaveLastReturnedWith({});
+    act(() => root.unmount());
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 });

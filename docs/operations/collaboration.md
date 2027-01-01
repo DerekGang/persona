@@ -202,15 +202,15 @@ gh pr create --title "${pr_title:?}" --body-file "${pr_body:?}"
 
 ## Screenshots in PRs
 
-Screenshots taken to review a change (light and dark, before and after, UI test captures) belong to the PR, not to the repository:
-once the PR merges nobody opens them again, yet every checkout would carry them. Docs don't link to new screenshots either; describe
-the behavior in words and point to the PR when a picture helps.
+Follow [UI acceptance by platform](../review/ux-invariants.md#ui-acceptance-by-platform-p1) for every affected client,
+OS and form factor. Record the real OS/device result for each. Headless Linux cannot replace it. If verification or
+screenshots are missing, block merge (P1) until a contributor or maintainer supplies them on the PR.
 
-- **In the browser**: drag the images into the PR description or a comment; GitHub hosts them.
-- **From the command line** (`gh` cannot upload images): commit them on the PR's own branch in a `pr-assets/<issue>/` directory,
-  delete them in the very next commit, and link
-  `https://github.com/<owner>/<repo>/raw/<sha of the adding commit>/pr-assets/<issue>/<file>.png` from the PR body. The squash
-  merge leaves nothing on `main`, and the PR keeps the commit reachable.
+- Inspect light and dark screenshots for each target. Include before and after for existing UI and both CJK and Latin
+  for typography, spacing or copy changes. Use demo data and remove private details before uploading.
+- Label each set by client, OS and device or browser. Drag the images directly into the PR body or a review comment.
+  Never commit review screenshots or UI test captures, even temporarily on the PR branch. In docs, describe the
+  behavior and point to the PR when a picture helps.
 - **Never on a branch of their own** (`artifacts/*`, `pr-assets/*` or any other name): a default clone fetches every branch, so a
   branch that holds only pictures costs everyone, long after its PR is closed. On 2026-11-22 the remote had 299 of them (266
   `artifacts/*`, 33 `pr-assets/*`), and in one clone the objects only they reach took about 940 MiB of the 1.6 GiB all branches
@@ -218,37 +218,36 @@ the behavior in words and point to the PR when a picture helps.
   refuses pushing a branch under `artifacts/` or `pr-assets/` (deleting one goes through), but hooks run only where
   `core.hooksPath` is set, so the rule is what counts.
 
-Only generated README and store images (`docs/assets/`, from `scripts/assets/`) and app resources are committed.
-`scripts/test/test_no_committed_screenshots.py` fails on any other image under `docs/` or under a `screenshots` / `shots` directory.
-The screenshots older docs still link to are listed in `scripts/test/committed_screenshots_baseline.txt` (`merge-pr.sh` refuses an addition).
+No images or videos are committed under `docs/`; only app resources and website assets under
+`site/public/` live in Git. `scripts/test/test_no_committed_screenshots.py` fails on any image or video under `docs/` or
+under a `screenshots` / `shots` directory. The screenshots older docs still link to are listed in
+`scripts/test/committed_screenshots_baseline.txt` (`merge-pr.sh` refuses an addition).
 
 ### A clone without screenshot branches
 
-The old branches stay on the remote for now (images in earlier PRs link to them by name), but a clone doesn't have to carry them.
-In an existing clone (once per clone: its worktrees share the refs and objects), stop fetching them, drop the copies already fetched
-and give the space back:
+Older PRs still link to screenshot branches. To start with just `main`, set `repo_url` to the repository URL and
+`clone_dir` to a new directory. Stop if cloning fails. Cloning leaves the shell in its original directory.
 
 ```sh
-git config --add remote.origin.fetch '^refs/heads/artifacts/*'   # negative refspecs, Git 2.29 or later
-git config --add remote.origin.fetch '^refs/heads/pr-assets/*'
-git for-each-ref --format='delete %(refname)' refs/remotes/origin/artifacts/ refs/remotes/origin/pr-assets/ | git update-ref --stdin
-git gc --prune=now
+git clone --single-branch --branch main -- "${repo_url:?}" "${clone_dir:?}"
 ```
 
-`git fetch` and `git fetch --prune` leave them out from then on. `--prune=now` deletes unreachable objects at once, so run it only
-while no other Git command works in this clone or its worktrees; plain `git gc` is safe at any time but keeps them two more weeks
-(`gc.pruneExpire`). Objects a local branch or a reflog entry still reaches stay until those go.
-
-A new clone can start with `main` alone and widen to every branch except the screenshot ones later
-(`git clone -c remote.origin.fetch=^…` does not help: `git clone` fetches them anyway):
+For a new or existing working copy, set `clone_dir` to its root. Check the target and current fetch rules.
 
 ```sh
-git clone --single-branch --branch main https://github.com/<owner>/<repo>.git
-git remote set-branches origin '*'   # later, inside the clone: every branch, then the two exclusions above
-git config --add remote.origin.fetch '^refs/heads/artifacts/*'
-git config --add remote.origin.fetch '^refs/heads/pr-assets/*'
-git fetch origin
+git -C "${clone_dir:?}" rev-parse --show-toplevel &&
+git -C "$clone_dir" remote get-url origin &&
+git -C "$clone_dir" config --get-all remote.origin.fetch &&
+git -C "$clone_dir" for-each-ref --format='%(refname)' refs/remotes/origin/artifacts/ refs/remotes/origin/pr-assets/
 ```
+
+Stop if a check fails or the root or origin differs from the intended clone. The list covers the usual origin paths.
+Check custom destinations separately. The new clone tracks `origin/main`. Keep existing mappings when adding branches.
+
+If origin tracks all branches by default and you no longer need the screenshot branches, append any missing exclusions
+(`^refs/heads/artifacts/*` and `^refs/heads/pr-assets/*`) to that clone's `remote.origin.fetch` before fetching (Git 2.29 or later).
+
+Changing fetch rules alone deletes no refs or objects. Repository settings normally apply to all linked worktrees.
 
 ## Checking PRs with no linked issue
 

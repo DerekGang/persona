@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/ultracode"
 	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -194,7 +195,7 @@ func bmxBridgeNode(t *testing.T) (*Node, *bmxStubHost, *fakeHerdr, string) {
 	n, fh, home := herdrNode(t)
 	stub := &bmxStubHost{}
 	n.hosts = host.NewRegistry(stub)
-	withSubmitGrace(t, time.Millisecond)
+	n.claudeTiming.Grace = time.Millisecond
 	return n, stub, fh, home
 }
 
@@ -411,17 +412,16 @@ func TestHostRemovalDuringAListBuild(t *testing.T) {
 				held = map[string]bool{sidA: true}
 				n.hosts.Set(stub)
 				n.eng.botmux = nil
-				n.mu.Lock()
-				n.agents, n.onAgentsList = map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)}, held
-				n.mu.Unlock()
+				seedLiveAgents(n, map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)})
+				setAgentsListMarker(n, sidA, true)
 				started, done := make(chan struct{}), make(chan struct{})
 				go func() { close(started); n.sessionList(t.Context(), false); close(done) }()
 				<-started
 				remove(n)
 				<-done
 			}
-			if !held[sidA] || n.onAgentsList[sidA] {
-				t.Fatalf("the map a build held was edited (%v), or the row stayed listed (%v)", held, n.onAgentsList)
+			if !held[sidA] || n.panes.View().OnAgentsList(sidA) {
+				t.Fatalf("the map a build held was edited (%v), or the row stayed listed (%v)", held, n.panes.View().OnAgentsList(sidA))
 			}
 		})
 	}
@@ -541,11 +541,16 @@ func TestBotmuxSendRoutesThroughPort(t *testing.T) {
 	for _, c := range []struct {
 		status string
 		opts   sendOpts
-	}{{proto.StatusIdle, sendOpts{}}, {proto.StatusIdle, sendOpts{Steer: true}}, {proto.StatusWorking, sendOpts{Steer: true}}} {
+		asks   bool // a question of the session waits: botmux queues the message behind it, no dialog takes it
+	}{{proto.StatusIdle, sendOpts{}, false}, {proto.StatusIdle, sendOpts{Steer: true}, false}, {proto.StatusWorking, sendOpts{Steer: true}, false},
+		{proto.StatusWorking, sendOpts{}, true}} {
 		n, stub, _, home := bmxBridgeNode(t)
 		stub.agents = []host.Agent{bmxAgent(sidA, "claude", c.status)}
 		writeTranscript(t, home, bmxCwd, sidA, time.Now().Add(-time.Minute), `{"type":"user","message":{"role":"user","content":"hi"}}`)
 		listSessions(t, n)
+		if c.asks {
+			n.activeAskTable().Enter(t.Context(), proto.Interaction{SessionID: sidA})
+		}
 		if err := n.send(context.Background(), sidA, "继续", nil, c.opts); err != nil {
 			t.Fatalf("%s steer=%v: %v", c.status, c.opts.Steer, err)
 		}
@@ -556,5 +561,29 @@ func TestBotmuxSendRoutesThroughPort(t *testing.T) {
 		if _, data := refusalOf(t, n.checkPaneFor(t.Context(), "botmux:"+sidA, "claude", sendOpts{readBox: true})); data["read_error"] != "unsupported" {
 			t.Errorf("botmux read refusal %v, want read_error unsupported", data)
 		}
+	}
+}
+
+// botmux takes messages only: the ultracode switch is refused at once, and a message still goes in.
+func TestBotmuxRefusesUltracode(t *testing.T) {
+	n, stub, _, home := bmxBridgeNode(t)
+	stub.mu.Lock()
+	stub.agents = []host.Agent{bmxAgent(sidA, "claude", proto.StatusIdle)}
+	stub.mu.Unlock()
+	writeTranscript(t, home, bmxCwd, sidA, time.Now().Add(-time.Minute), `{"type":"user","message":{"role":"user","content":"hi"}}`)
+	if s := byID(listSessions(t, n))[sidA]; s.PaneID == "" {
+		t.Fatalf("row: %+v", s)
+	}
+	if _, err := request(t, n, "session.ultracode", map[string]any{"session_id": sidA, "ultracode": true}); refusalCode(err) != ultracode.UnsupportedCode {
+		t.Fatalf("refusal: %v", err)
+	}
+	if got := stub.promptTexts(); len(got) != 0 {
+		t.Fatalf("sent to botmux before a send: %v", got)
+	}
+	if err := n.send(context.Background(), sidA, "继续", nil, sendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stub.promptTexts(); len(got) != 1 || got[0] != "继续" {
+		t.Fatalf("sent: %v", got)
 	}
 }

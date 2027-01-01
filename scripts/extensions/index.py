@@ -73,7 +73,7 @@ def publishable_changed_ids(source_commit, head_sha, only_id=None):
         extension_id = parts[1]
         if only_id is not None and extension_id != only_id:
             continue
-        if TEST_PATH.search(path):
+        if TEST_PATH.search("/".join(parts[2:])):
             continue
         changed.add(extension_id)
     return changed
@@ -231,12 +231,17 @@ def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload
     if not isinstance(body, dict) or not isinstance(body.get("extensions"), list):
         raise ValueError("catalog body must be a JSON object with an extensions array")
     entries = body["extensions"]
-    if generation["mode"] == "bootstrap":
+    bootstrap = generation["mode"] == "bootstrap"
+    if bootstrap:
         # Bootstrap is only for the frozen Release migration. Later catalogs
         # must not bypass versions-mode source and compatibility checks.
         if not bootstrap_catalog_is_frozen(prior) or any(
                 not isinstance(entry, dict) or "releases" in entry for entry in entries):
             raise ValueError("bootstrap requires the frozen Release catalog without releases")
+    for entry in entries:
+        if any(catalog.withdrawn(r) for r in [entry, *entry.get("releases", ())]):
+            raise ValueError(f"{entry['manifest']['id']}: withdrawn release cannot be published")
+    if bootstrap:
         return
     # Recompute the same deterministic resolution the publisher used: an automatic patch keeps the
     # tracked manifest version, so the catalog inventory is the resolved target, not the raw tree.
@@ -250,17 +255,18 @@ def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload
     expected = catalog.expected_catalog_inventory(source_inventory, prior, changed_ids)
     current_by_id = {entry["manifest"]["id"]: entry for entry in entries}
     source_ids = {owned["manifest"]["id"] for owned in source_inventory}
-    # Failed extensions keep their prior catalog entry (or stay absent for a first publish). Their
+    # Failed extensions keep the non-withdrawn part of their prior signed entry. Their
     # deferred map is signed provenance; the healthy inventory below stays strictly resolved.
     expected_by_id = {item["manifest"]["id"]: item for item in expected}
-    for extension_id, baseline in catalog.deferred_extensions(generation).items():
+    deferred = catalog.deferred_extensions(generation)
+    for extension_id, baseline in deferred.items():
         if extension_id not in source_ids:
             raise ValueError(f"{extension_id}: deferred extension is absent from the trusted source inventory")
-        previous = prior.get(extension_id)
+        previous = catalog.deferred_entry(prior.get(extension_id))
         current_entry = current_by_id.get(extension_id)
         if previous is None:
             if current_entry is not None:
-                raise ValueError(f"{extension_id}: a deferred first release must remain absent from the catalog")
+                raise ValueError(f"{extension_id}: no signed fallback for deferred extension")
             expected_by_id.pop(extension_id, None)
         else:
             if current_entry is None:
@@ -276,7 +282,7 @@ def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload
         if extension_id in prior_deferred:
             if baseline != prior_deferred[extension_id]:
                 raise ValueError(f"{extension_id}: deferred baseline must preserve its earliest commit")
-        elif previous is None:
+        elif extension_id not in prior:
             expected_baseline = catalog.DEFERRED_INITIAL_BASELINE
             if baseline != expected_baseline:
                 raise ValueError(f"{extension_id}: deferred baseline must anchor at the predecessor source commit")
@@ -295,17 +301,48 @@ def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload
     for entry in entries:
         extension_id = entry["manifest"]["id"]
         previous = prior.get(extension_id)
+        if extension_id in deferred:
+            previous = catalog.deferred_entry(previous)
+            if len(entry.get("releases", ())) != len(previous.get("releases", ())):
+                raise ValueError(f"{extension_id}: deferred extension must preserve its signed releases")
+            if previous.get("releases"):
+                baseline = catalog.encode(catalog.release_fields(previous))
+                if catalog.encode(catalog.release_fields(entry)) != baseline:
+                    raise ValueError(f"{extension_id}: top-level compatibility release differs from the signed base catalog")
+                if (catalog.canonical_json([r["manifest"] for r in entry["releases"]]) !=
+                        catalog.canonical_json([r["manifest"] for r in previous["releases"]])):
+                    raise ValueError(f"{extension_id}: deferred release manifests differ from the signed base catalog")
+            if "icon" in entry:
+                expected_icon_url = (
+                    previous["icon_url"]
+                    if isinstance(previous, dict) and isinstance(previous.get("icon_url"), str)
+                    else catalog.icon_url(extension_id, entry["icon"], source)
+                )
+                if entry.get("icon_url") != expected_icon_url:
+                    raise ValueError("generated icon_url differs from the signed source commit")
+            continue
         manifest = catalog.current_release(entry)["manifest"]
         expected_fallback = catalog.needs_fallback(manifest, previous)
-        if len(entry.get("releases", ())) != int(expected_fallback):
-            raise ValueError(f"{extension_id}: expected {'one' if expected_fallback else 'no'} alternate release")
+        if bool(entry.get("releases")) != expected_fallback:
+            raise ValueError(f"{extension_id}: unexpected alternate release layout")
         if expected_fallback:
+            retained = catalog.retained_releases(catalog.current_release(entry), previous)
+            if catalog.encode(entry["releases"][1:]) != catalog.encode(retained):
+                raise ValueError(f"{extension_id}: retained releases differ from signed compatibility packages")
             # The Hub uses property order to draw configuration forms.
             baseline = catalog.encode(catalog.release_fields(previous))
             if catalog.encode(catalog.release_fields(entry)) != baseline:
                 raise ValueError(f"{extension_id}: top-level compatibility release differs from the signed base catalog")
         if "icon" in entry and entry.get("icon_url") != catalog.icon_url(extension_id, entry["icon"], source):
             raise ValueError("generated icon_url differs from the signed source commit")
+
+
+def _read_bounded(path, limit=catalog.MAX_CATALOG_BYTES):
+    with pathlib.Path(path).open("rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("catalog exceeds the maximum supported size")
+    return data
 
 
 def check(path=None, *, base_catalog=None, base_signature=None, repository_id=None, base_ref=None):
@@ -316,10 +353,10 @@ def check(path=None, *, base_catalog=None, base_signature=None, repository_id=No
         if not catalog.known_repository_id(repository_id):
             raise ValueError("PR repository is not an approved source or distribution repository")
         if base_catalog is not None:
-            prior, signatures = base_payload(pathlib.Path(base_catalog).read_bytes(), base_signature)
+            prior, signatures = base_payload(_read_bounded(base_catalog), base_signature)
         else:
             prior, signatures = tree_catalog(base_ref)
-        wrapper = catalog.loads(pathlib.Path(path or NEW).read_bytes())
+        wrapper = catalog.loads(_read_bounded(path or NEW))
         if not isinstance(wrapper, dict):
             raise ValueError("catalog envelope must be a JSON object")
         wrapper_signatures = wrapper.get("signatures")

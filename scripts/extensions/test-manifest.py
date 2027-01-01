@@ -111,6 +111,49 @@ class VersionBumpGuardTests(unittest.TestCase):
         self.commit("new extension")
         self.assertEqual(manifest.check_version_bumps(self.base), [])
 
+    def test_unreadable_or_ambiguous_base_is_not_a_new_extension(self):
+        for content in ('{', '[]', '{}', '{"version":null}', '{"version":"1.0.0","version":"0.0.1"}'):
+            with self.subTest(content=content):
+                self.ext.joinpath(manifest.NEW).write_text(content)
+                self.commit("invalid base")
+                base = self.git("rev-parse", "HEAD").strip()
+                self.write("0.1.0")
+                self.commit()
+                with self.assertRaisesRegex(SystemExit, "invalid manifest"):
+                    manifest.check_version_bumps(base)
+
+    def test_worktree_cannot_hide_a_committed_downgrade(self):
+        self.write("0.0.1")
+        self.commit()
+        self.write("1.0.0")
+        self.assertIn("does not match HEAD", manifest.check_version_bumps(self.base)[0])
+
+    def test_changed_manifest_missing_from_checkout_is_fatal(self):
+        self.write("0.0.1")
+        self.commit()
+        self.ext.joinpath(manifest.NEW).unlink()
+        with self.assertRaises(SystemExit):
+            manifest.check_version_bumps(self.base)
+
+    def test_legacy_manifest_still_protects_version(self):
+        self.ext.joinpath(manifest.NEW).rename(self.ext / manifest.OLD)
+        self.commit("legacy manifest")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.ext.joinpath(manifest.OLD).unlink()
+        self.write("0.0.1")
+        self.commit()
+        self.assertIn("downgrade", manifest.check_version_bumps(base)[0])
+
+    def test_deleted_extension_is_left_to_publication(self):
+        self.ext.joinpath(manifest.NEW).unlink()
+        self.commit()
+        self.assertEqual(manifest.check_version_bumps(self.base), [])
+
+    def test_invalid_version_in_new_extension_is_rejected(self):
+        self.write("invalid", extension="fresh")
+        self.commit()
+        self.assertIn("not valid", manifest.check_version_bumps(self.base)[0])
+
     def test_unknown_base_is_a_failure(self):
         with self.assertRaises(SystemExit):
             manifest.check_version_bumps("0" * 40)
@@ -1185,6 +1228,93 @@ class BaseTests(unittest.TestCase):
         side = self.commit()
         self.git('checkout', '-q', 'main')
         self.assertEqual(manifest.base(side, first), first)
+
+
+class HardeningRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.old_root = manifest.ROOT
+        self.dir = tempfile.mkdtemp()
+        manifest.ROOT = self.dir
+
+    def tearDown(self):
+        manifest.ROOT = self.old_root
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_check_junk_rejects_packaging_junk_in_l10n(self):
+        l10n_dir = pathlib.Path(self.dir, 'extensions', 'alpha', 'l10n')
+        l10n_dir.mkdir(parents=True)
+        (l10n_dir / '._en.json').write_bytes(b'junk')
+        (l10n_dir / '.DS_Store').write_bytes(b'junk')
+        problems = manifest.check_junk('alpha')
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any('l10n/._en.json' in item for item in problems))
+        self.assertTrue(any('l10n/.DS_Store' in item for item in problems))
+
+    def test_check_accepts_unchanged_auto_patched_fallback_extension(self):
+        ext_dir = pathlib.Path(self.dir, 'extensions', 'alpha')
+        ext_dir.mkdir(parents=True)
+        source_manifest = {
+            'manifest_version': 1,
+            'id': 'alpha',
+            'version': '1.0.0',
+            'name': 'Alpha',
+            'engines': {'persona': '>=202612141557'},
+            'permissions': {'secrets': {'keys': ['example']}},
+        }
+        (ext_dir / manifest.NEW).write_text(json.dumps(source_manifest))
+        codeowners = pathlib.Path(self.dir, '.github', 'CODEOWNERS')
+        codeowners.parent.mkdir(parents=True)
+        codeowners.write_text(''.join(f'/{entry} @owner\n' for entry in manifest.CODEOWNED))
+        prior_entry = {
+            'manifest': {
+                'manifest_version': 1,
+                'id': 'alpha',
+                'version': '1.0.0',
+                'name': 'Alpha',
+                'engines': {'persona': '>=202611230000'},
+            },
+            'packages': [{'url': 'oci:ghcr.io/nwverse/persona-extensions/alpha@sha256:' + '1' * 64,
+                          'sha256': '2' * 64, 'size': 10}],
+            'releases': [{
+                'manifest': dict(source_manifest, version='1.0.1'),
+                'packages': [{'url': 'oci:ghcr.io/nwverse/persona-extensions/alpha@sha256:' + '3' * 64,
+                              'sha256': '4' * 64, 'size': 10}],
+            }],
+            'tags': [],
+        }
+        fake_catalog = pathlib.Path(self.dir, 'persona-extensions.json')
+        fake_catalog.write_text('{}')
+        stderr = io.StringIO()
+        with mock.patch.object(manifest, 'CODEOWNERS', str(codeowners)), \
+                mock.patch.object(manifest.catalog, 'CATALOG', fake_catalog), \
+                mock.patch.object(manifest.catalog, 'verified', return_value=(b'{}', {'extensions': [prior_entry]})), \
+                redirect_stderr(stderr):
+            ok = manifest.check()
+        self.assertTrue(ok, stderr.getvalue())
+
+    def test_git_option_like_ref_cannot_write_files_or_bypass_version_bump_guard(self):
+        repo = pathlib.Path(self.dir, 'repo')
+        repo.mkdir()
+        git_base = ['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.com']
+        subprocess.run([*git_base, 'init', '-q', '-b', 'main'], check=True)
+        ext_file = repo / 'extensions' / 'demo' / manifest.NEW
+        ext_file.parent.mkdir(parents=True)
+        ext_file.write_text(json.dumps({'id': 'demo', 'version': '1.0.0'}) + '\n')
+        subprocess.run([*git_base, 'add', '.'], check=True)
+        subprocess.run([*git_base, 'commit', '-qm', 'initial'], check=True)
+        option_ref = '--output=injected.txt'
+        subprocess.run([*git_base, 'update-ref', f'refs/tags/{option_ref}', 'HEAD'], check=True)
+        ext_file.write_text(json.dumps({'id': 'demo', 'version': '0.5.0'}) + '\n')
+        subprocess.run([*git_base, 'add', '.'], check=True)
+        subprocess.run([*git_base, 'commit', '-qm', 'downgrade'], check=True)
+
+        manifest.ROOT = str(repo)
+        errors = manifest.check_version_bumps(option_ref)
+        self.assertFalse((repo / 'injected.txt').exists())
+        self.assertEqual(len(errors), 1)
+        self.assertIn('1.0.0 -> 0.5.0', errors[0])
+        self.assertEqual(manifest.version_at(option_ref, 'demo'), '1.0.0')
+        self.assertEqual(manifest.base('--all', '--is-ancestor', option_ref), option_ref)
 
 
 if __name__ == '__main__':

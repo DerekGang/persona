@@ -136,6 +136,7 @@ var readOnlyManagerEpochMethods = map[string]bool{
 	"sessions.list":                 true,
 	"sessions.history":              true,
 	"sessions.exists":               true,
+	"sessions.bots":                 true,
 	"sessions.search":               true,
 	"session.items":                 true,
 	"session.item":                  true,
@@ -150,6 +151,7 @@ var readOnlyManagerEpochMethods = map[string]bool{
 	"node.doctor":                   true,
 	"machine.diagnose":              true,
 	"machine.storage.usage":         true,
+	"machine.work_dir.get":          true,
 	"fs.list":                       true,
 	"fs.read":                       true,
 	"fs.stat":                       true,
@@ -162,10 +164,13 @@ var readOnlyManagerEpochMethods = map[string]bool{
 	"agentbot.items":                true,
 	"agentbot.describe":             true,
 	"agentbot.history":              true,
+	"agentbot.chats":                true,
 	"clipboard.get":                 true,
 	"preview.servers":               true,
 	"assistant.segment.check":       true,
 	"assistant.segment.receipt":     true,
+	"checkpoint.list":               true,
+	"checkpoint.preview":            true,
 }
 
 // IsReadOnlyManagerEpochMethod reports whether method is explicitly allowlisted as read-only

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
@@ -44,7 +45,8 @@ func (n *Node) cursorChats() []cursor.Chat {
 }
 
 func (n *Node) cursorSnapshot(id string) (*cursor.Snapshot, error) {
-	return n.cursor.history.SnapshotLookup(n.home, id, n.cursor.on.Load())
+	botmux, _ := n.botmuxSessionID(id) // asked at each look: botmux may take up a conversation that is being watched
+	return n.cursor.history.StoredSnapshot(n.home, id, n.cursor.on.Load(), botmux)
 }
 
 func (n *Node) cursorOfflineRows(seen map[string]bool) []proto.Session {
@@ -55,7 +57,7 @@ func (n *Node) cursorHistory(q historywire.Query, ownedOnly bool, runtimeIDs map
 	if ownedOnly {
 		return nil
 	}
-	keep := n.keptSessions()
+	keep := n.listPolicy.KeepSnapshot()
 	linked := n.cursorPanes.LinkedIDs()
 	var out []sessionhistory.Item[historywire.Row]
 	for _, ch := range n.cursorChats() {
@@ -206,9 +208,9 @@ func (n *Node) pushCursorItems(id string, before, now *cursor.Snapshot) {
 	}
 	if reset {
 		_ = n.peer.NotifyBulk(context.Background(), "session.items",
-			withSpan(map[string]any{"session_id": id, "items": items}, transcript.Span{History: history, To: toSeq}, false))
+			withSpan(map[string]any{"session_id": id, "items": items}, transcript.Span{History: history, From: toSeq, To: toSeq}, true)) // zero-width: read again, not an empty conversation
 		return
 	}
 	_ = n.peer.NotifyBulk(context.Background(), "session.items",
-		withSpan(map[string]any{"session_id": id, "items": nonNil(items)}, transcript.Span{History: history, From: fromSeq, To: toSeq}, true))
+		withSpan(map[string]any{"session_id": id, "items": nodekit.NonNilItems(items)}, transcript.Span{History: history, From: fromSeq, To: toSeq}, true))
 }

@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -43,10 +47,19 @@ type hubNotifier struct {
 }
 
 func (n *hubNotifier) NotifySorted(ctx context.Context, capture Capture) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if n == nil || n.hub == nil || n.client == nil {
+		return errNoticeUnavailable
+	}
 	ctx, cancel := context.WithTimeout(ctx, noticeWait)
 	defer cancel()
 	info, err := n.hub.RuntimeInfo(ctx)
 	if err != nil {
+		if noticeUnavailable(err) {
+			return fmt.Errorf("%w: %w", errNoticeUnavailable, err)
+		}
 		return err
 	}
 	if !slices.Contains(info.Capabilities, capabilityNotifyOccurrences) {
@@ -55,19 +68,69 @@ func (n *hubNotifier) NotifySorted(ctx context.Context, capture Capture) error {
 	title, body := noticeText(capture, info.Locale)
 	// Muted, held and duplicate answers are final too: the owner's settings decided.
 	_, err = n.client.SendNotify(ctx, ext.NotifyRequest{
-		OccurrenceKey: wire.NotifyOccurrenceKey("sorted:" + string(capture.ID)),
+		OccurrenceKey: noticeOccurrenceKey(capture.ID),
 		Title:         title,
 		Body:          body,
 		PushLevel:     ext.PushLevelP2,
 	})
+	if err != nil && noticeUnavailable(err) {
+		return fmt.Errorf("%w: %w", errNoticeUnavailable, err)
+	}
 	return err
 }
 
-// noticeText names a capture only when it may be named outside the owner's list; otherwise it is only counted.
+func noticeOccurrenceKey(id CaptureID) wire.NotifyOccurrenceKey {
+	if id != "" {
+		candidate := "sorted:" + string(id)
+		if validNotifyOccurrenceKey(candidate) {
+			return wire.NotifyOccurrenceKey(candidate)
+		}
+	}
+	sum := sha256.Sum256([]byte(id))
+	return wire.NotifyOccurrenceKey("sorted:h-" + hex.EncodeToString(sum[:16]))
+}
+
+func validNotifyOccurrenceKey(key string) bool {
+	if len(key) == 0 || len(key) > 192 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '.' || c == '_' || c == ':' || c == '+' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func noticeUnavailable(err error) bool {
+	if errors.Is(err, ext.ErrClosed) {
+		return true
+	}
+	var rpcErr *ext.Error
+	if errors.As(err, &rpcErr) && rpcErr.Code == wire.ErrorCodePermissionDenied {
+		return true
+	}
+	var httpErr *ext.HubHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode == http.StatusForbidden || httpErr.StatusCode == http.StatusServiceUnavailable
+	}
+	return false
+}
+
+// noticeText names a capture only when it may be named outside the owner's list; otherwise it is only counted. A filed one
+// is said to be in the knowledge base.
 func noticeText(capture Capture, locale string) (title, body string) {
 	words := wordsFor(locale)
 	name, ok := capture.SafeTitle()
-	if !ok {
+	switch {
+	case capture.Status == StatusFiled && ok:
+		return words.text("title"), words.format("notice_filed", "{title}", name)
+	case capture.Status == StatusFiled:
+		return words.text("title"), words.count("notice_filed_private", 1)
+	case !ok:
 		return words.text("title"), words.count("brief_count", 1)
 	}
 	track, _ := capture.SafeTrack()

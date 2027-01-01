@@ -18,6 +18,7 @@ a migration is gap-checked when the base ref does not have it, whatever its vers
 | `replace_function`, `drop_function_or_trigger` | `CREATE OR REPLACE FUNCTION/PROCEDURE`, `DROP FUNCTION/TRIGGER` of one an earlier migration created |
 | `data_delete` | `DELETE FROM` such a table |
 | `data_update` | `UPDATE` of a column the same migration did not add |
+| `dml_before_alter_table` | `ALTER TABLE` on such a table after `INSERT`, `UPDATE` or `DELETE` on the same table in the same migration (queued deferred triggers cause PostgreSQL `SQLSTATE 55006`) |
 
 "Such a table" is one N-1 may already read. A table is exempt only in the file that creates it: a later migration that
 alters it is checked, because the creating migration may have shipped by then.
@@ -62,7 +63,8 @@ or trigger created outside the migrations (no server code creates one today).
 
 `scripts/ci/n1_compat.py` runs in the `build` lane of `scripts/ci/server.sh`:
 
-1. Picks the previous stable release (`N1_PREVIOUS_TAG`, else the newest `vX.Y.Z` tag not at HEAD). Tags must be fetched.
+1. Picks the previous stable release (`N1_PREVIOUS_TAG`, else the newest `vX.Y.Z` tag not at HEAD). Tags must be fetched;
+   the `build` shards of `.github/workflows/server-test.yml` fetch the two newest.
 2. Starts a disposable Postgres (or uses `PERSONA_N1_DATABASE_URL`).
 3. Replays the frozen wire corpora on this checkout. For `v0.16.0`, it also records the typed messages and node
    handshake in the tag's worktree and compares them with the frozen entries. Live app captures are separate:

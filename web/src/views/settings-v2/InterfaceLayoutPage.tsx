@@ -1,10 +1,11 @@
 // Settings v2 › Interface Layout Workbench (#28869 Phase 10-5 / 12-2 / 12-3 / 12-6).
 // Thin lazy-loaded composition shell backed by layout-workbench controller hooks, modular views,
 // scene-lazy preview canvas, unified canvas drag context, single-edit undo toast, and modular stylesheets.
-import { Suspense, useCallback, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { lazyPage } from "../../lib/lazy-page";
 import { useTheme } from "../theme";
+import { requiredFormFactorForTarget, resolveInterfaceLayoutAnchor } from "./interface-layout-search";
 import { ControlFloatBar } from "./layout-workbench/ControlFloatBar";
 import type { LayoutTransferMode } from "./layout-workbench/LayoutTransferDialog";
 import { RegionQuickPopover } from "./layout-workbench/RegionQuickPopover";
@@ -19,18 +20,17 @@ import { WorkbenchStage } from "./layout-workbench/WorkbenchStage";
 import { WorkbenchToolbar } from "./layout-workbench/WorkbenchToolbar";
 import "./interface-layout.css";
 
-const RegionAdoptionDialog = lazyPage(() =>
-  import("./layout-workbench/RegionAdoptionDialog").then((m) => m.RegionAdoptionDialog),
+const ServerRegionAdoptionDialog = lazyPage(() =>
+  import("./layout-workbench/ServerPlanDialogs").then((m) => m.ServerRegionAdoptionDialog),
 );
 
-const OverallAdoptionDialog = lazyPage(() =>
-  import("./layout-workbench/OverallAdoptionDialog").then((m) => m.OverallAdoptionDialog),
+const ServerOverallAdoptionDialog = lazyPage(() =>
+  import("./layout-workbench/ServerPlanDialogs").then((m) => m.ServerOverallAdoptionDialog),
 );
 
-const PresetApplyDialog = lazyPage(() =>
-  import("./layout-workbench/PresetApplyDialog").then((m) => m.PresetApplyDialog),
+const TemplateDiffDialog = lazyPage(() =>
+  import("./layout-workbench/TemplateDiffDialog").then((m) => m.TemplateDiffDialog),
 );
-
 const LayoutTransferDialog = lazyPage(() =>
   import("./layout-workbench/LayoutTransferDialog").then((m) => m.LayoutTransferDialog),
 );
@@ -39,12 +39,17 @@ const TimelineWorkbenchScene = lazyPage(() =>
   import("./layout-workbench/BackgroundScene").then((m) => m.TimelineWorkbenchScene),
 );
 
+const BackgroundTakeoverDialog = lazyPage(() =>
+  import("./layout-workbench/BackgroundTakeoverDialog").then((m) => m.TimelineTakeoverDialog),
+);
+
 export type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNavigation";
 
-export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
+export function InterfaceLayoutPage({ onNavigate, targetAnchor }: InterfaceLayoutPageProps) {
   const controller = useWorkbenchController({ onNavigate });
   const [transferMode, setTransferMode] = useState<LayoutTransferMode | null>(null);
-  const { navigation, layout, sidebar, restore, status, undo, adoption, overallAdoption, preset, edits } = controller;
+  const [templateDiffOpen, setTemplateDiffOpen] = useState(false);
+  const { navigation, layout, sidebar, restore, status, undo, adoption, overallAdoption, timelineTakeover, edits } = controller;
   const {
     formFactor,
     scene,
@@ -56,12 +61,57 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     setFloatBar,
     setRegionPopover,
     workbenchRef,
+    locateTarget,
     handleSelectZone,
     handleSelectItem,
   } = navigation;
-  const { assistantName, regionsById, previewPinnedSavedPrompts } = layout;
+  const { snapshot, assistantName, regionsById, shownRegionsById, previewPinnedSavedPrompts } = layout;
   const { navArrangement } = sidebar;
   const { canWritePlacements } = status;
+
+  const lastLocatedRef = useRef<{ anchor: string; snapshotLoaded: boolean } | null>(null);
+  useEffect(() => {
+    if (!targetAnchor) {
+      lastLocatedRef.current = null;
+      return;
+    }
+    const snapshotLoaded = Boolean(snapshot);
+    if (
+      lastLocatedRef.current?.anchor === targetAnchor &&
+      (lastLocatedRef.current.snapshotLoaded || !snapshotLoaded)
+    ) {
+      return;
+    }
+    const resolved = resolveInterfaceLayoutAnchor(targetAnchor, regionsById);
+    if (!resolved) return;
+
+    if (resolved.itemId) {
+      const requiredFormFactor = requiredFormFactorForTarget(resolved.regionId, resolved.itemId);
+      if (requiredFormFactor && requiredFormFactor !== formFactor) {
+        // Switch form factor first and wait for the next projection where the item resolves
+        // so hidden controls get showHidden=true and ControlFloatBar opens cleanly.
+        locateTarget({ regionId: resolved.regionId, itemId: resolved.itemId });
+        return;
+      }
+      const matchedEntry = regionsById
+        .get(resolved.regionId)
+        ?.items.find((entry) => entry.item.id === resolved.itemId);
+      if (!matchedEntry) {
+        lastLocatedRef.current = { anchor: targetAnchor, snapshotLoaded };
+        return;
+      }
+      lastLocatedRef.current = { anchor: targetAnchor, snapshotLoaded };
+      locateTarget({
+        regionId: resolved.regionId,
+        itemId: resolved.itemId,
+        isHidden: matchedEntry.visibility === "hidden",
+      });
+      return;
+    }
+
+    lastLocatedRef.current = { anchor: targetAnchor, snapshotLoaded };
+    locateTarget({ regionId: resolved.regionId });
+  }, [formFactor, locateTarget, regionsById, snapshot, targetAnchor]);
 
   const liveTheme = useTheme();
   const previewDark =
@@ -98,17 +148,18 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     onInteractStart: handleCanvasInteractStart,
   });
 
+  const { setScene } = navigation;
   const handleStageSelectItem = useCallback(
     (regionId: string, itemId: string, anchor: HTMLElement | null) => {
       if (regionId === "core/message.process-blocks" && itemId === "core/message.background-activity") {
         setFloatBar(null);
         setRegionPopover(null);
-        navigation.setScene("timeline");
+        setScene("timeline");
         return;
       }
       handleSelectItem(regionId, itemId, anchor);
     },
-    [handleSelectItem, navigation, setFloatBar, setRegionPopover],
+    [handleSelectItem, setFloatBar, setRegionPopover, setScene],
   );
 
   const topbarEl = (
@@ -121,6 +172,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       onStepZoom={stepZoom}
       onResetView={resetView}
       onOpenTransfer={setTransferMode}
+      onOpenTemplateDiff={() => setTemplateDiffOpen(true)}
     />
   );
 
@@ -138,7 +190,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       assistantName={assistantName}
       formFactor={formFactor}
       scene={scene}
-      regionsById={regionsById}
+      regionsById={shownRegionsById}
       navArrangement={navArrangement}
       activeRegionId={activeRegionId}
       focusedItemId={focusedItemId}
@@ -220,44 +272,63 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
         onUndo={() => void undo.execute()}
         onDismiss={undo.dismiss}
       />
-      {adoption.activePlan && adoption.activeResolved && (
-        <Suspense fallback={null}>
-          <RegionAdoptionDialog
-            plan={adoption.activePlan}
-            resolved={adoption.activeResolved}
-            canWrite={canWritePlacements}
-            busy={status.busy}
-            onConfirm={(plan, selectedKeys) => void adoption.confirmAdoption(plan, selectedKeys)}
-            onCancel={adoption.closePreview}
-            onDismiss={overallAdoption.dismiss}
-          />
-        </Suspense>
-      )}
-      {overallAdoption.open && (
-        <Suspense fallback={null}>
-          <OverallAdoptionDialog
-            plan={overallAdoption.plan}
-            regionsById={regionsById}
-            canWrite={canWritePlacements}
-            busy={status.busy}
-            conflictNotice={overallAdoption.conflictNotice}
-            onConfirm={(plan, selectedKeys) => void overallAdoption.confirm(plan, selectedKeys)}
-            onCancel={overallAdoption.closePreview}
-          />
-        </Suspense>
-      )}
-      {preset.open && (
-        <Suspense fallback={null}>
-          <PresetApplyDialog
-            plan={preset.plan}
-            canWrite={canWritePlacements}
-            busy={status.busy}
-            conflictNotice={preset.conflictNotice}
-            onConfirm={(plan) => void preset.confirm(plan)}
-            onCancel={preset.closePreview}
-          />
-        </Suspense>
-      )}
+      {adoption.activeServerPlan && adoption.activeResolved && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <ServerRegionAdoptionDialog
+              serverPlan={adoption.activeServerPlan}
+              resolved={adoption.activeResolved}
+              canWrite={canWritePlacements}
+              busy={status.busy}
+              conflictNotice={adoption.conflictNotice}
+              onConfirmServerPlan={(plan, selectedKeys) => void adoption.confirmServerPlan(plan, selectedKeys)}
+              onCancel={adoption.closePreview}
+              onDismiss={overallAdoption.dismiss}
+            />
+          </Suspense>,
+          document.body,
+        )}
+      {overallAdoption.open && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <ServerOverallAdoptionDialog
+              serverPlan={overallAdoption.serverPlan}
+              loading={overallAdoption.loading}
+              loadError={overallAdoption.loadError}
+              regionsById={regionsById}
+              canWrite={canWritePlacements}
+              busy={status.busy}
+              conflictNotice={overallAdoption.conflictNotice}
+              onConfirmServerPlan={(plan, selectedKeys) => void overallAdoption.confirmServerPlan(plan, selectedKeys)}
+              onRetryLoad={overallAdoption.retryLoad}
+              onCancel={overallAdoption.closePreview}
+            />
+          </Suspense>,
+          document.body,
+        )}
+      {timelineTakeover.pending && layout.snapshot && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <BackgroundTakeoverDialog
+              snapshot={layout.snapshot}
+              scope={timelineTakeover.pending.scope}
+              pendingOps={timelineTakeover.pending.followUpOps}
+              canWrite={canWritePlacements}
+              busy={status.busy}
+              conflictNotice={timelineTakeover.conflictNotice}
+              onConfirm={(keepInactive) => void timelineTakeover.confirm(keepInactive)}
+              onCancel={timelineTakeover.cancel}
+            />
+          </Suspense>,
+          document.body,
+        )}
+      {templateDiffOpen && controller.template.available && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <TemplateDiffDialog scope={navigation.effectiveScope} onClose={() => setTemplateDiffOpen(false)} />
+          </Suspense>,
+          document.body,
+        )}
       {transferMode && typeof document !== "undefined" &&
         createPortal(
           <Suspense fallback={null}>

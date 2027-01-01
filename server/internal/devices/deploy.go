@@ -325,7 +325,7 @@ func (m *Machine) startDeployOf(auto, resend bool) (*deployRun, error) {
 		return nil, i18n.Err("hub-machine.deploy_local")
 	}
 	if linked {
-		return m.startRPCDeploymentRunOf(pkg, nil, auto, resend)
+		return m.startRPCDeploymentRunWithBaseline(pkg, nil, auto, resend, info)
 	}
 	m.mu.Lock()
 	if m.deploying {
@@ -576,7 +576,7 @@ func resolveDeployTarget(bin string) string {
 // Must remain a single line because deployScript wraps it with anyShellQuote
 // and csh/tcsh reject newlines inside quotes.
 const reloadLegacyResident = `if [ -d /proc ] && command -v systemctl >/dev/null; then ` +
-	`for unit in personad-node.service persona-node.service ` + compat.HubService + `-node.service; do ` +
+	`for unit in persona-node.service personad-node.service ` + compat.HubService + `-node.service; do ` +
 	`pid=$(systemctl --user show --property=MainPID --value "$unit" 2>/dev/null) || continue; ` +
 	`case "$pid" in ''|*[!0-9]*) continue;; esac; ` +
 	`[ "$pid" -gt 1 ] || continue; ` +
@@ -927,7 +927,7 @@ func (m *Machine) updateAfterHub(ctx context.Context, start bool) bool {
 }
 
 // updateOnConnect gives a machine that comes back on another node build the hub's own (conn.go serve has just
-// connected it). Only a hub that updates itself asks the manager to redeploy (selfupdate.go confirm ->
+// connected it). Only a hub that updates itself asks the manager to redeploy (updateprogram/coordinator.go Confirm ->
 // devices.update_nodes); scripts/deploy/deploy.sh writes the hub's binaries where Redeploy takes them and restarts
 // the hub, which is a plain start, so a machine that was asleep then, or that it could not reach, kept the old
 // node: serve only logged the mismatch and the machine showed the version mismatch until someone pressed Redeploy.

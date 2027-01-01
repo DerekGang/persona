@@ -510,10 +510,14 @@ To avoid going to the computer and clicking every time, the plugin is split into
   it looks for such a name inside it (`update.CheckRuntimePackages`) and refuses a program that has none.
 - **Packed without comments and layout** (#28442, #42431): `Generate` packs the `.js` and `.mjs` files of the runtime packages (`Packages`, not `Assets`) without their `//` and `/* */` comments,
   the spaces that no two tokens need, and the line breaks that cannot end a statement (`server/internal/runtimepkg/jscomments.go`). A leading `#!` line stays, and so do
-  `/*!` comments, comments naming `@license` or `@preserve`, and HTML-like comments (`<!--`, `-->`, which are code in a module). Each file is parsed before and after with
+  `/*!`, `///`, `//#` and `//@` comments, comments naming `@license`, `@preserve`, `@ts-…`, `@jsx…` or `__PURE__`, and HTML-like comments (`<!--`, `-->`, which are code in a module). Each file is parsed before and after with
   `github.com/tdewolff/parse/v2/js`. If either does not parse, or the two syntax trees differ, the file keeps its lines; `TestRuntimePackagesStripCleanly` fails when a file in
   `integrations/` would fall back that way. The package hash is computed over the packed files, which is what a loader hashes after unpacking. A runtime started straight from an
   `integrations/` checkout hashes its own files, so node offers it its own package once ("Which wins" below).
+  The TypeScript of the Claude Code plugin (`Assets`) loses only its comments (#43046, `server/internal/runtimepkg/tscomments.go`): nothing there parses types, so its spaces and
+  line breaks stay and every other token stays on its line. A file is packed as it is when it does not lex, when a line in it does not end in a line feed alone, or when it has a `/` that only a parser
+  could read (a division or the start of a regular expression, as in `a! / b`); `TestAssetsStripCleanly` fails then. The plugin's `version` does not change for
+  this: node writes the files of the same version over the old ones.
 - **A stack trace of a packed script** names lines that `integrations/` does not have. Token for token the two files are the same, so the place can be found again. From `server/`, with the
   package's hash (it is in the path of the file, `runtime-packages/<package>/<hash>/`, and in hello) and one or more places:
 
@@ -591,7 +595,7 @@ its system prompt before each turn. Neither needs a memory pointer in the compac
 internal continuation keeps the current session's setting. An explicit empty directory clears it. Guest, meeting and Inbox
 sessions never receive shared memory. Remote runtimes keep the first-message index and memory tools.
 
-A **local** runtime can opt into `caps.assistant_environment`. Node then supplies `env` as an object mapping environment variable names to values on `session.start`, `session.send`, `session.modes`, and an assistant `session.fork`. This is the existing generic Assistant environment: the generated `assistant-bin` / `assistant-bins` command directory first on `PATH`, `PERSONA_ASSISTANT_BIN`, `PERSONA_SPACE`, non-proxied gate variables, and—for Auth-backed or relayed (`socket_env`) command gates—a session-scoped local gate proxy address in `base_env` reused idempotently per `(session, command)` across turns, mode changes, forks, interrupt-only assistant closes, and same-instance reconnects until an explicit runtime close, instance replacement, or disconnect past the reconnect grace window. It never contains Auth-held credentials, raw `socket_env` paths, a direct upstream replacing their proxy address, or raw secret references; the node's gate proxy injects credentials and enforces gate and space rules. Missing credentials stay absent rather than substituting the raw configuration. For eligible static proxy-authenticated Lark send/reply commands routed through `assistant_command_gate` or the node's MCP command-gate tool (`assistantGateTool`), node also declares `editable_text`, applies edited Allow answers by rewriting the JSON body inside `gateProxy` (bound once to the unmodified original request), preserves detached `pending: true` dismissals so the runtime cancels or finishes the turn cleanly without executing or retrying, and returns explicit owner deny notes (without `reason: "gate_rule"` on `assistant_command_gate`, and in the tool error result on `assistantGateTool`).
+A **local** runtime can opt into `caps.assistant_environment`. Node then supplies `env` as an object mapping environment variable names to values on `session.start`, `session.send`, `session.modes`, and an assistant `session.fork`. This is the existing generic Assistant environment: the generated `assistant-bin` / `assistant-bins` command directory first on `PATH`, `PERSONA_ASSISTANT_BIN`, `PERSONA_SPACE`, non-proxied gate variables, and—for Auth-backed or relayed (`socket_env`) command gates—a session-scoped local gate proxy address in `base_env` reused idempotently per `(session, command)` across turns, mode changes, forks, interrupt-only assistant closes, and same-instance reconnects until an explicit runtime close, instance replacement, or disconnect past the reconnect grace window. It never contains Auth-held credentials, raw `socket_env` paths, a direct upstream replacing their proxy address, or raw secret references; the node's gate proxy injects credentials and enforces gate and space rules. Missing credentials stay absent rather than substituting the raw configuration. For eligible static proxy-authenticated Lark send/reply commands routed through `assistant_command_gate` or the node's MCP command-gate tool (`assistantGateTool`), node also declares `editable_text`, applies edited Allow answers by rewriting the JSON body inside the gate proxy (bound once to the unmodified original request), preserves detached `pending: true` dismissals so the runtime cancels or finishes the turn cleanly without executing or retrying, and returns explicit owner deny notes (without `reason: "gate_rule"` on `assistant_command_gate`, and in the tool error result on `assistantGateTool`).
 
 A local Antigravity runtime that advertises `caps.assistant_write_boundary` accepts `assistant_write_boundary` and an optional
 `assistant_sandbox` argv prefix for its main conversations. While enabled, it forwards native file writes and shell calls before
@@ -663,7 +667,7 @@ and Kiro, conversations on Kiro and OpenCode. They run a session under the `sess
 visitor's first, and names the runtime it chose (`visitor_runtime`). A node announcing `visitor_given_id_v1` (for OpenCode
 `visitor_opencode_v1`; `proto.VisitorRuntimeCapability`) refuses a
 start that would go to another runtime, or to one the start does not name (`visitor_unsupported`, nothing started), and saves the visitor mark and the process the session will run in before it
-asks the runtime (`startVisitorAs` in `server/internal/node/assistant_guest.go`), so both hold when the node starts again.
+asks the runtime (`StartVisitor` in `server/internal/node/assistant/guest/visitor_start.go`), so both hold when the node starts again.
 The same start may be asked again under its ID. An answer under another ID refuses the start: a session nothing was known
 of is noted as the visitor's and stopped, and one that was there, or that another start may have made meanwhile, is left as
 it is (`visitorAstray`). What the runtime started counts as the visitor's until it is stopped or has ended
@@ -933,6 +937,18 @@ limits concurrent probes to two and never resumes or resends a prompt. An unavai
 the existing session state unchanged. When the CLI streams only a generic execution error with its native warning
 prefix, the companion reports an unclassified failure without replaying the request.
 
+An answer given in Persona to a Desktop card (a permission, a question, a plan) goes to the exact trajectory and step
+that asked, after the companion has read both again. Desktop keeps the whole turn running while a step waits for the
+user, on the trajectory and on the conversation, so "running" alone does not mean that it has moved on. Desktop also
+answers without an error to a call it ignores, and may have taken an answer whose call failed, so the companion sends an
+answer once and then reads the step back. If the step still waits or cannot be read, the card stays as one to read
+(`terminal_only`) that says to check in Desktop. Only an answer that certainly never left (nothing listened, or the checks
+refused it) is asked once more, on a card that says so; after a second one the card is only to read too. Questions with
+the same text cannot be answered apart, so their card is only to read from the start. A permission to run a command
+shows the command. Desktop can name it in several places of the step; where these differ in any way, the card shows all of
+them under a sentence that says so (`integrations/antigravity/src/desktop-answers.ts`). The web
+app shows the reason of these cards on their face, not in Details.
+
 The built-in supervisor yields cleanly whenever an external `antigravity-desktop` companion is already
 connected or connects later (draining pending calls before handing over, with no duplicate processes or
 sessions), and resumes automatically if the manual companion disconnects while Antigravity Desktop is still
@@ -945,12 +961,36 @@ conversations, watches exported transcript items, starts new conversations throu
 and `session.start`), forwards text replies and settled interrupts, and supports native `rename`,
 `archive`, and `unarchive` controls through `ConversationService/UpdateConversation`.
 Desktop-UI-created conversations without an initialized configuration still require an initial turn
-in the desktop app so replies can reuse their model and tool configuration, and approvals stay in
-Antigravity Desktop. The desktop and CLI companions can run together. Override the desktop data
+in the desktop app so replies can reuse their model and tool configuration. The desktop and CLI
+companions can run together. Override the desktop data
 directory with `--desktop-dir` (or `ANTIGRAVITY_APP_DATA_DIR`), the Persona runtime socket with
 `--socket`, or the runtime identity and default model with `--runtime`, `--launcher`, `--display-name`,
 `--instance`, and `--model` (pass `--parent-stdin` when supervised over stdin). The desktop RPC
 is private and version dependent.
+
+**Permission mode** (`integrations/antigravity/src/desktop-permissions.ts`). Desktop keeps a permission preset on each
+conversation (the `permissionPreset` annotation), which counts before its project's and the global one. A row lists
+`capabilities.permission_modes` `["default","bypassPermissions"]`, and its `permission_mode` is `bypassPermissions` when the
+preset in effect is Turbo, wherever it comes from, and `default` for every other. It is left out where Desktop does not say
+what the conversation's project has. Lists wait only for the first read of the settings; later reads run beside them and
+push a new list when they change a row.
+
+`session.modes` writes only the conversation's annotation (`LanguageServerService/UpdateConversationAnnotations` with
+`mergeAnnotations`), never the project or global settings, then reads it back: Desktop accepts a field it does not know
+without an error, so a preset that does not read back is refused (`desktop_modes_not_applied`). Changes of one conversation
+run one after another, so the last one asked for stays. `bypassPermissions` writes Turbo. `default` goes back to what the
+conversation had before Persona switched it, and to Request Review where that is unknown or would be Turbo again. Where it
+had no preset of its own, `AGENT_PERMISSION_PRESET_UNSPECIFIED` takes the annotation off again (checked on 2.43.1). The
+companion keeps the earlier preset in memory from before the write, so a lost connection does not lose it; it is unknown
+after a companion restart or a profile change, or when Turbo was chosen in Desktop. The other Persona modes have no
+counterpart.
+
+A row says `modes: false`, and a change is refused with its reason, where Desktop does not have both the `permission-v2` and
+`enable-conversation-scoped-permissions` flags on (`desktop_modes_outdated`) or an organization locks or caps the preset
+below Turbo (`desktop_modes_managed`), and for sub-agents, which the row and the change tell by the same rule. A change is
+also refused for a conversation archived in Desktop and when Desktop moves to another profile meanwhile. Persona's guards
+are the same as for any runtime: an Agent's `agent_modes` needs the owner's approval, and a read-only dispatch or a visitor
+is refused before Desktop is asked.
 
 The desktop runtime implements `listHistory` and advertises `caps.history`: it enumerates every
 `brain/<uuid>` directory on disk as the uncapped catalog (the live list asks the hub for at most 200
@@ -1139,7 +1179,7 @@ conversation. Any process of the same user can read that agy's environment, as i
 commands inherit the token, and they already get a token for the same language server.
 
 The companion lists every conversation in the assistant's directory, whatever its age or number, and the node bounds
-them as it bounds the assistant's own transcripts (`server/internal/node/agyassistants_bound.go`): an assistant
+them as it bounds the assistant's own transcripts (`server/internal/node/agy_desktop_pids.go`): an assistant
 conversation that is quiet (not working or blocked, not starting, no unseen result, pending interaction, background
 work, queued or undelivered message) and that the manager does not keep (`node.configure keep_sessions`, which takes
 `agy-<uuid>` ids, with logical conversations resolved to their active physical segments by
@@ -1251,6 +1291,46 @@ as a sanitized enum token (`agy unrecognized summary status: …`). A failed sum
 with SQLite's result-code text only, and once more when reads recover, with the number of failures. The lines carry no
 session IDs, message text or paths; under `personad node` they appear in the node log after `agy runtime:`.
 
+Antigravity does not correct a status when the process that worked on the conversation is killed, so the companion does
+(`withoutStaleWorking`). The list, a parent's row and an update that waits for idle all read its answer:
+
+- **A turn the companion drives** has the companion and its `agy` on record (`.persona-stale-working`, `p:<pid>:<pid>`).
+  A companion that stops settles what it cut at the last step count, once its `agy` is gone. When it cannot, the record
+  stays, and the next companion settles the turn when both processes are gone, or when the record is older than the
+  computer's or container's start, since process numbers are given out again. A later step makes the row work again.
+- **Any other conversation** (a subagent's, a terminal's) has no owner on record (`src/dead-conversations.ts`). Whoever
+  wrote to it last was there then, so it is dead when every `agy` that lives now, whoever runs it, started more than five
+  seconds later (nearer than that, the clocks of files and processes cannot tell). That takes two looks ten seconds apart
+  with nothing written between them or in the minute before, and nobody taking the conversation up. An older `agy` that
+  still runs, or processes that cannot be read, leave the row as it is, with one exception: an `agy` in a terminal locks
+  `presence/<id>.lock` for the conversation it has open and leaves the file behind, so on Linux one that holds such a lock
+  does not count for a conversation when neither it nor a parent of it has that file (`hadTerminal`, `oldest_unplaced`).
+  Its parents are those that its row, its `raw_summary` or a parent's transcript name. When its root is not known, or no
+  parent is known though it is not its own root, a terminal may have had one, and every `agy` counts.
+  Otherwise one terminal left open for days would keep every conversation that died since at work. An open database is
+  no evidence: `agy` closes it while a command runs. An empty `-wal` is no write: SQLite makes one for whoever only
+  reads, and Persona reads all the time. A subagent runs in its parent's `agy`, so with a parent that was cut it is
+  settled once it was quiet for a minute, unless something was written to it since (`settleSubagents`). An `agy` on
+  another computer or in another container that writes to the same data directory is not seen. So a conversation without an
+  owner is judged only when its data is on this system's own disk, links followed (`onOwnDisk`): in a container on its own
+  file system, on a Linux host on one of the file systems that one computer has alone (`LOCAL_DISK`), on a Mac on the disk
+  with the homes. With the data on a network disk, in a volume of a container, or where that cannot be read, one that died goes on showing that it works. A folder of
+  this disk that is lent to a container, or over the network, is not noticed. Subagents of a cut turn are settled on any
+  disk. What runs is read by
+  Persona's node program (`node agy-processes`, `agentexec/agy/agyprocs`), which the companion starts only when a
+  conversation has been at work without a write for a minute, or when a turn is found cut. It asks once a minute at most
+  for each conversation, and for ten minutes not again while the `agy` that runs longest lives. No answer within five
+  seconds counts as not known. After each time without an answer it waits twice as long, up to an hour, since some
+  systems can never tell (`askSparingly`).
+- **A background command that a cut turn waited for** has nobody left to report to. The row then carries a turn error
+  (`foreground_unconfirmed`) that says that the session stopped, and whether the command still runs, is gone, or may still
+  run (`cutCommandText`; the list says it in the reader's language, `fleetview.LocalizeSession`). On Linux it is found by
+  the conversation ID in its environment and its start time; a process that started with it and whose environment cannot
+  be read leaves that open. A service (`IsDaemon`) does not count, and an error of the turn's own stays. A command whose
+  record does not say whether it was one may be what the last turn waited for: the row says so, as open, until it is gone.
+  A task's supervisor gets these words, so that it does not start the command twice. `.persona-cut-turn` tells the next companion
+  that the turn was cut there.
+
 A settled Persona-owned ACP reply writes `.persona-turn-completion` beside the conversation's history-epoch file (mode
 0600). It stores SHA-256 fingerprints of the branch and actual settled reply index: one for the full reply and one for
 its byte length and first/last eight characters so truncated exports can match, never message text (a clean tool-only
@@ -1267,6 +1347,29 @@ session continuously stuck at `unknown` / `summary_behind` for 20 seconds, it st
 (#29259). The existing native-read safety guards, in-flight deduplication, negative cache and failure backoff still
 apply; recent external writes can defer the check further. A confirmed rewind masks the abandoned export tail without
 truncating files. Observation stops when the state recovers, the session leaves the list, or the runtime stops.
+
+The companion lists a conversation the agy CLI has open in a terminal too, but leaves it to that agy (#13451, #51469,
+`integrations/antigravity/src/cli-presence.ts`). It never takes the presence lock (#14561). A conversation counts as
+open when an agy has its presence lock or its `brain/<id>` directory open. That agy must be outside the companion's own
+process tree, and not an `agy acp`. The brain directory matters because an agy that opens a conversation while another
+process holds its lock runs it without one (#23231). On Linux the companion matches the lock file's device and inode
+against `/proc/locks`, and reads each agy's descriptors from `/proc/<pid>/fd`. One read answers for 3 seconds. On macOS
+it asks `lsof` and `ps` in the background and keeps the answer for 3 seconds. Until an answer comes, the conversation
+counts as open (#18988: the earlier fallback missed a terminal agy that had been idle for over a minute). Whenever the
+holders cannot be read, the conversation counts as open: a refused message is said, a forked conversation is lost.
+Windows can only see the presence file, so there it counts as open while another process wrote the conversation in the
+last minute. All of this applies only to a conversation with a presence file; one no CLI ever opened has none.
+
+For a conversation counted as open, the companion runs no native cut check and reads no native tail. It also refuses a
+send, Send Now, fork, rewind or mode change with `agy_in_terminal` (`delivered: none`), the code the node gives a call it
+stops itself (#13635). A driving call asks afresh before the refusal, so a cached answer cannot let it through. A cut
+check whose transcript changed while the native snapshot was taken installs no cut and retries later. A session the
+companion resumed only to read it is closed again with `session/close` once its last native read is done, unless a call
+of its own is loading it at that moment. A cut check and a tail read can share one such session. While agy's summary
+lags (`summary_behind`), or has no run state, for a conversation a CLI opened, the status comes from the transcript. The
+conversation reads `working` while another process wrote it in the last minute. It reads `done` once its last step is a
+complete reply and the CLI closed it or nobody wrote it for a minute. Anything else stays `unknown`. A status agy sets
+that the companion does not know stays `unknown` too.
 
 Foreground completion lets the runtime offer the first queued message to the same open ACP worker. The worker,
 model, mode, policy and origin must match. The runtime removes the queue head when it writes the request and keeps its
@@ -1503,12 +1606,24 @@ same model is not replaced again while the catalog stays the same. A successful 
 signed out replaces the ACP process the same way: at once when nothing uses it, otherwise before the next start, send,
 model change or check that finds it idle.
 
-Assistant ACP workers now stay warm for 25 minutes, with at most four eligible idle workers per companion.
-The reaper checks at least every five seconds and retires the oldest eligible idle workers first. Active turns,
-permission requests, leases, forks and native/background work remain protected; this bounds idle retention, not
-active concurrency. Operators can override `PERSONA_AGY_ASSISTANT_IDLE_MS` (0 disables age eviction, maximum 24 hours)
-and `PERSONA_AGY_ASSISTANT_MAX_IDLE` (0 retains no eligible idle workers, maximum 64). The runtime API equivalents
-are `assistantAcpIdleMs` and `assistantAcpMaxIdle`; invalid values use the defaults.
+Assistant ACP workers stay warm for 25 minutes, scaling their default idle cap from available system memory and usable
+CPU cores: the smaller of 1 worker per 1.5 GiB available (1 per 3 GiB total RAM on macOS, where `os.totalmem()` is
+used instead of free-page counts) and 2 per usable core, clamped to 1–24, fallback 4 when memory cannot be read.
+Under live low-memory pressure on Linux and Windows (below 25% of startup available memory capped at 3 GiB, or below
+1 GiB available), the auto-sized cap tightens immediately and sheds idle workers down to 0 below 1 GiB so low-memory
+hosts and containers do not OOM. When auto-sized, capacity eviction applies hysteresis: a short grace window (default
+`min(60s, idleMs / 4)`, up to 10 minutes via `PERSONA_AGY_ASSISTANT_CAPACITY_GRACE_MS` / `assistantAcpCapacityGraceMs`)
+and a bounded burst hard cap (`softCap + max(2, floor(softCap / 4))`, up to 64) avoid churning sessions that just
+finished a turn while keeping memory strictly bounded; live memory pressure collapses the burst and grace window to 0.
+The reaper checks at least every five seconds (or faster when a shorter grace window is configured), retires stale and
+idle-expired workers before evaluating capacity, and prefers retaining watched foreground sessions over ordinary
+sessions and isolated Inbox/Guest sessions (oldest `lastUsed` first within each tier). Active turns, permission
+requests, leases, forks and native/background work remain protected; this bounds idle retention, not active
+concurrency. Operators can override `PERSONA_AGY_ASSISTANT_IDLE_MS` (0 disables age eviction, maximum 24 hours),
+`PERSONA_AGY_ASSISTANT_MAX_IDLE` (0 retains no eligible idle workers, maximum 64; explicit overrides default to 0 grace
+so capacity eviction is immediate unless `PERSONA_AGY_ASSISTANT_CAPACITY_GRACE_MS` is also set), and
+`PERSONA_AGY_ASSISTANT_CAPACITY_GRACE_MS` (0 disables hysteresis, maximum 10 minutes). The runtime API equivalents are
+`assistantAcpIdleMs`, `assistantAcpMaxIdle` and `assistantAcpCapacityGraceMs`; invalid values use the defaults.
 
 On Unix, a dedicated Assistant worker resuming a known conversation reserves an empty, private launch directory at
 a stable path. This keeps the process workspace entry in Antigravity's prompt stable across worker restarts. The ACP
@@ -1521,10 +1636,11 @@ new directory of its own) so Persona MCP receipts still work; the native log doe
 
 Before any cold ACP start, or native CLI model discovery, the companion waits for other recently started active turns
 and native RUNNING conversations in its data directory to settle (idle pending permission prompts never block cold
-starts), polling every 250 ms for at most 3 seconds by default (`PERSONA_AGY_COLD_START_GATE_MS` / `coldStartGateMs`
+starts), polling every 100 ms for at most 1 second by default (`PERSONA_AGY_COLD_START_GATE_MS` / `coldStartGateMs`
 overrides the window; 0 disables it, maximum 15 seconds). Turns already running longer than the courtesy window do not
 delay new starts, concurrent cold starts coalesce onto one deadline, and after a busy stretch hits the courtesy timeout,
-further cold starts skip the wait until activity goes idle again. Concurrent requests to one worker share its startup
+further cold starts skip the wait while activity stays continuous, backing off up to 15 minutes (`15x` base cooldown)
+until activity goes idle again. Concurrent requests to one worker share its startup
 with caller refcounting; stopping, `rpc.cancel`, or `timeout_ms` expiry aborts only once the last caller leaves without
 spawning, and any undelivered session created during a cancel race window is cancelled, closed without cold-spawning,
 persisted closed, and retired if its shared worker is otherwise idle. Existing turn receipt and working-state publication continue before execution; structured
@@ -1547,7 +1663,7 @@ and the keychain item's dates for the same account, and stamping those replaced 
 companion reads the item's dates without its secret, and reads the secret (`-w`) only after the dates changed; it keeps
 only the hash. A secret that cannot be read falls back to `cdat` initially and recovers once `-w` succeeds; while `cdat`
 is unchanged, transient `-w` read failures preserve an already-resolved identity without advancing the cached dates and retry `-w` after a bounded cooldown (60 seconds). The warm model.run worker's key uses the same
-identity (`server/internal/node/agentexec/agy/account.go`; the node-only GOOS/keychain composition `agyEffectiveSignInStamp` lives in `server/internal/node/launchercheck.go`). The
+identity (`server/internal/node/agentexec/agy/account.go`; the node-only GOOS/keychain composition `agyEffectiveSignInStamp` lives in `server/internal/node/machineops/launchers/launchercheck.go`). The
 companion compares the stamp every 15 seconds while a process runs and before each call; a change makes the processes
 that started under the old stamp stale. A sign-in error such as "please sign in" marks the affected channel's
 processes stale at most once every five minutes. "Verification Required" only marks the reporting process.
@@ -1722,6 +1838,26 @@ marker. If delivery is uncertain, the input stays visible for review. Its zero-b
 appears in `queued_unconfirmed`. Send Now and automatic handoff skip these inputs. Check the conversation before
 using Edit to recover one or Delete to withdraw it. A review edit can include `expected_queue` and
 `expected_unconfirmed` so a late receipt cannot shift a different input into the selected position.
+
+**When Send Now cuts a turn.** Antigravity answers `cancelled` for a message it has taken, always: of 118 messages cut right
+after they were sent (CLI 1.6.4), all 118 were in its own database, and the model got them with the next one. But 104 were
+missing from its export for good, because an input is written there only 20 to 60 ms after it was sent. The companion reads
+the export, so such a message would vanish from the conversation although it was read. Two rules keep that from happening:
+
+- Before Send Now cuts, it waits until the export shows every message of the running turn (`awaitExported` in
+  `lib/runtime.js`), at most one second for a turn, before and after its cut together. A turn that ends or is stopped
+  meanwhile is not cut, and neither is one when the message Send Now was pressed for was withdrawn. Stop never waits.
+  A message from the queue that is still being prepared is let out first in the same second, so messages go in the order of the
+  presses, also after a restart. One that takes longer than that to prepare goes behind the message pressed after it.
+- After any cut, the next requests wait until 100 ms have passed, and go out in their order (`prompt` in `src/acp.js`). A cut
+  that arrives just as the turn ends hits the request that follows within some 10 ms.
+
+A message from the queue that was cut and that the export still does not show stays in `queued_unconfirmed`: it was
+probably read, so it is not sent again, and the next ones go on. One that was sent directly is not listed there. A message
+that Send Now cut before it was written goes back to the queue, behind the one Send Now was pressed for, unless its sender
+heard that it was not sent. A message belongs to a sender that still waits for its answer, or to the
+queue (`promiseForEntry`). One in the queue stays there until it goes out, is withdrawn, or a turn's setup is refused for good.
+That drops every queued message without a channel of its own, with the error on the row (`refuseQueued`).
 
 An explicit native user input with a matching client ID clears the marker and payload. Without a client ID, a
 completed input is recognized by what it says and when (`claimSteps` in `src/queued-inputs.ts`): the same normalized

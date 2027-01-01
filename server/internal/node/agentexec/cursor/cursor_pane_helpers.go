@@ -16,8 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Pure Cursor pane/transcript/assistant-send helpers extracted from internal/node so node root
@@ -47,13 +49,17 @@ func readTranscriptEnded(path string, size int64) (ended, ok bool) {
 		return false, false
 	}
 	defer f.Close()
+	if size <= 0 {
+		return false, true
+	}
 	const tail = 8 << 10
 	off := max(size-tail, 0)
 	buf := make([]byte, size-off)
-	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+	n, err := f.ReadAt(buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return false, false
 	}
-	buf = bytes.TrimRight(buf, "\n")
+	buf = bytes.TrimRight(buf[:n], " \t\r\n")
 	if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
 		buf = buf[i+1:]
 	}
@@ -63,13 +69,46 @@ func readTranscriptEnded(path string, size int64) (ended, ok bool) {
 	return json.Unmarshal(buf, &rec) == nil && rec.Type == "turn_ended", true
 }
 
-// SanitizeHookTranscriptPath accepts tp only when it is an absolute path inside the Cursor home
-// (resolving the deepest existing ancestor symlink of both) and ends with "<conv>.jsonl".
-func SanitizeHookTranscriptPath(home, conv, tp string) string {
-	if tp == "" {
+// readLastWords is the agent's last text in the end of a transcript, "" when the end has none. A line that is only
+// botmux's sentinel is not text (transcript.WithoutBotmuxSentinel).
+func readLastWords(path string, size int64) string {
+	f, err := os.Open(path)
+	if err != nil {
 		return ""
 	}
-	if !filepath.IsAbs(tp) || !pathUnderRoot(cursorRoot(home), tp) || !strings.HasSuffix(strings.ToLower(tp), conv+".jsonl") {
+	defer f.Close()
+	off := max(size-cursorWordsTail, 0)
+	buf := make([]byte, size-off)
+	n, err := f.ReadAt(buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ""
+	}
+	lines := bytes.Split(buf[:n], []byte{'\n'})
+	if off > 0 {
+		lines = lines[1:] // it starts inside a line
+	}
+	for _, line := range slices.Backward(lines) {
+		rec, ok := parseCursorRecord(line)
+		if !ok || rec.Role != "assistant" {
+			continue
+		}
+		for _, text := range slices.Backward(rec.texts()) {
+			if words := strings.TrimSpace(transcript.WithoutBotmuxSentinel(text)); words != "" {
+				return words
+			}
+		}
+	}
+	return ""
+}
+
+// SanitizeHookTranscriptPath accepts tp only when it is an absolute path inside the Cursor home
+// (resolving the deepest existing ancestor symlink of both) and its basename matches "<conv>.jsonl".
+func SanitizeHookTranscriptPath(home, conv, tp string) string {
+	conv = strings.TrimSpace(conv)
+	if conv == "" || tp == "" || strings.ContainsAny(conv, `/\`) {
+		return ""
+	}
+	if !filepath.IsAbs(tp) || !pathUnderRoot(cursorRoot(home), tp) || !strings.EqualFold(filepath.Base(tp), conv+".jsonl") {
 		return ""
 	}
 	return tp
@@ -350,12 +389,37 @@ func WithAssistantCap(ls []proto.Launcher, capable bool) []proto.Launcher {
 // assistant (WithAssistantCap). The hub has to list the launchers again when it connects, else it goes on refusing Cursor.
 func LendsAssistantCap(runtime string) bool { return runtime == cursorACPRuntimeID }
 
-// SwitchACP sets the manager's cursor_acp switch. What the launchers can run changes with it, so a change is announced
+// StartSettings are the manager's settings of new Cursor sessions on one connection. The zero value starts them through
+// ACP in bypassPermissions.
+type StartSettings struct {
+	acpOff atomic.Bool
+	mode   atomic.Pointer[string]
+}
+
+// SetACP sets the manager's cursor_acp switch. What the launchers can run changes with it, so a change is announced
 // to hub (nil: none connected) as launchers.changed.
-func SwitchACP(off *atomic.Bool, on bool, hub *rpc.Peer) {
-	if off.Swap(!on) == on && hub != nil {
+func (s *StartSettings) SetACP(on bool, hub *rpc.Peer) {
+	if s.acpOff.Swap(!on) == on && hub != nil {
 		_ = hub.Notify("launchers.changed", buswire.None{})
 	}
+}
+
+// ACP reports whether new sessions may start through ACP (off: in a terminal pane).
+func (s *StartSettings) ACP() bool { return !s.acpOff.Load() }
+
+// SetDefaultMode takes the permission mode of a session started without one, and returns it normalized.
+func (s *StartSettings) SetDefaultMode(mode string) string {
+	mode = NormalizeDefaultMode(mode)
+	s.mode.Store(&mode)
+	return mode
+}
+
+// DefaultMode is the permission mode of a session started without one.
+func (s *StartSettings) DefaultMode() string {
+	if p := s.mode.Load(); p != nil {
+		return *p
+	}
+	return proto.ModeBypass
 }
 
 // ValidateAssistantSend checks Cursor ACP assistant pre-flight constraints before starting or sending a turn.
@@ -438,61 +502,19 @@ func NormalizeAssistantMode(mode string, isNew bool, defaultMode func() string) 
 	return ""
 }
 
-// AssistantSendParams is the typed session.send RPC payload for a Cursor ACP assistant turn.
-type AssistantSendParams struct {
-	sessionID          string
-	text               string
-	assistantSessionID string
-	liveContext        string
-	images             []proto.Image
-	permissionMode     string
-	model              string
-	effort             string
-	lang               i18n.Lang
-}
-
-// MarshalJSON encodes the Cursor ACP assistant session.send RPC payload.
-func (p AssistantSendParams) MarshalJSON() ([]byte, error) {
-	type wire struct {
-		SessionID          string        `json:"session_id"`
-		Text               string        `json:"text"`
-		AssistantSessionID string        `json:"assistant_session_id"`
-		Context            string        `json:"context,omitempty"`
-		Images             []proto.Image `json:"images,omitempty"`
-		PermissionMode     string        `json:"permission_mode,omitempty"`
-		Model              string        `json:"model,omitempty"`
-		Effort             string        `json:"effort,omitempty"`
-		Lang               i18n.Lang     `json:"lang,omitempty"`
+// AssistantSend is one message to a Cursor ACP assistant conversation. The bridge is not told the message's id.
+func AssistantSend(ctx context.Context, id, text, liveContext string, images []proto.Image, callerModeExplicit bool, mode, resolvedModel, effort string) agentexec.SendRequest {
+	req := agentexec.SendRequest{
+		Delivery:         agentexec.Delivery{Text: text, Images: images},
+		AssistantSession: id,
+		Context:          liveContext,
+		Model:            resolvedModel,
+		Effort:           effort,
+		Lang:             string(noticeLang(ctx)),
+		Reading:          agentexec.ReadAcknowledged,
 	}
-	return json.Marshal(wire{
-		SessionID:          p.sessionID,
-		Text:               p.text,
-		AssistantSessionID: p.assistantSessionID,
-		Context:            p.liveContext,
-		Images:             p.images,
-		PermissionMode:     p.permissionMode,
-		Model:              p.model,
-		Effort:             p.effort,
-		Lang:               p.lang,
-	})
-}
-
-// BuildAssistantSendParams builds the typed session.send RPC payload for a Cursor ACP assistant turn.
-func BuildAssistantSendParams(ctx context.Context, id, text, liveContext string, images []proto.Image, callerModeExplicit bool, mode, resolvedModel, effort string) AssistantSendParams {
-	p := AssistantSendParams{
-		sessionID:          id,
-		text:               text,
-		assistantSessionID: id,
-		liveContext:        liveContext,
-		model:              resolvedModel,
-		effort:             effort,
-		lang:               noticeLang(ctx),
+	if callerModeExplicit {
+		req.PermissionMode = mode
 	}
-	if len(images) > 0 {
-		p.images = images
-	}
-	if callerModeExplicit && mode != "" {
-		p.permissionMode = mode
-	}
-	return p
+	return req
 }

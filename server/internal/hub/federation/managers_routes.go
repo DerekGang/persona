@@ -428,13 +428,21 @@ func RegisterManagerRoutes(api *http.ServeMux, d ManagerDeps) {
 				return
 			}
 		}
+		var validatedName string
 		if req.Name != nil {
 			name, err := managerName(*req.Name)
 			if err != nil {
 				writeErr(w, http.StatusBadRequest, err)
 				return
 			}
-			if err := d.RenameIdentity(r.Context(), id, name); err != nil {
+			validatedName = name
+		}
+		if req.Default != nil && !*req.Default {
+			writeErr(w, http.StatusBadRequest, errors.New("make another manager the default instead"))
+			return
+		}
+		if req.Name != nil {
+			if err := d.RenameIdentity(r.Context(), id, validatedName); err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
@@ -449,10 +457,6 @@ func RegisterManagerRoutes(api *http.ServeMux, d ManagerDeps) {
 		}
 		previous := "" // the default before this request: its prompts stop naming the sign-in identity
 		if req.Default != nil {
-			if !*req.Default {
-				writeErr(w, http.StatusBadRequest, errors.New("make another manager the default instead"))
-				return
-			}
 			if previous = d.DefaultOwner(r.Context()); previous == id {
 				previous = ""
 			}
@@ -1037,7 +1041,7 @@ find_link() {
 	command -v persona-link 2>/dev/null && return 0
 	return 1
 }
-for unit in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/personad-node.service" "$HOME/Library/LaunchAgents/com.persona.node.plist"; do
+for unit in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/persona-node.service" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/personad-node.service" "$HOME/Library/LaunchAgents/com.persona.node.plist"; do
 	[ -f "$unit" ] && grep -q '/persona-node[" <]' "$unit" || continue
 	link="$(find_link || true)"
 	if [ -n "$link" ]; then

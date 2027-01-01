@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 	"pgregory.net/rapid"
 )
 
@@ -34,9 +35,16 @@ func TestReadonlyReuseNeedsExplicitScopeChange(t *testing.T) {
 
 func TestOwnerReadonlyApproval(t *testing.T) {
 	at := time.Now().UTC()
-	scoped := db.TodoDecisionRow{Source: db.DecisionCard, CreatedAt: at.Add(time.Minute), ExecutionMode: "default"}
-	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{scoped}, at); ok {
-		t.Fatal("a scoped permission cannot authorize an unrelated writable assignment")
+	for _, scoped := range []db.TodoDecisionRow{
+		{Source: db.DecisionCard, CreatedAt: at.Add(time.Minute), ExecutionMode: "default"},
+		{Source: db.DecisionCard, Choice: "Repair", GrantsExecute: true, ExecutionMode: "bypassPermissions",
+			SourceMachine: "box", ExecutionWorkspace: "/code/app", ExecutionRole: "dev", CreatedAt: at.Add(time.Minute)},
+		{Source: db.DecisionCard, Choice: "Repair", GrantsExecute: true, ExecutionMode: "bypassPermissions",
+			SourceMachine: "mac", ExecutionWorkspace: "/code/other", ExecutionRole: "review", CreatedAt: at.Add(time.Minute)},
+	} {
+		if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{scoped}, at); ok {
+			t.Fatalf("a scoped permission grant cannot authorize an unrelated writable assignment: %+v", scoped)
+		}
 	}
 	for _, tc := range []struct {
 		name           string
@@ -72,6 +80,39 @@ func TestOwnerReadonlyApproval(t *testing.T) {
 	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{{Source: db.DecisionManual, Choice: "Approve writable Agent",
 		CreatedAt: at.Add(time.Minute)}}, time.Time{}); ok {
 		t.Fatal("legacy read-only start without a timestamp must fail closed")
+	}
+}
+
+func TestOwnerReadonlyApprovalRequiresOwnerSourceAndUnscopedExecution(t *testing.T) {
+	at := time.Now().UTC()
+	created := at.Add(time.Minute)
+	for _, row := range []db.TodoDecisionRow{
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, SourceMachine: "box", SourceSession: "s1", SourceMessage: "m1", CreatedAt: created},
+		{Source: db.DecisionCard, Choice: "Apply fix", GrantsExecute: true, SourceMachine: "box", SourceSession: "s2", SourceMessage: "m2", CreatedAt: created},
+		{Source: db.DecisionThread, Choice: "Apply fix", GrantsExecute: true, SourceMachine: "box", SourceSession: "s3", SourceMessage: "m3", CreatedAt: created},
+	} {
+		if got, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{row}, at); !ok || !got.Equal(created) {
+			t.Fatalf("owner unscoped grant with provenance rejected: %+v -> (%v, %v)", row, got, ok)
+		}
+	}
+	for _, row := range []db.TodoDecisionRow{
+		{Source: db.DecisionAgent, Choice: "Apply fix", GrantsExecute: true, CreatedAt: created},
+		{Source: db.DecisionOutcome, Choice: "Apply fix", GrantsExecute: true, CreatedAt: created},
+		{Source: "", Choice: "Apply fix", GrantsExecute: true, CreatedAt: created},
+		{Source: "unknown", Choice: "Apply fix", GrantsExecute: true, CreatedAt: created},
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, ExecutionMode: proto.ModeBypass, CreatedAt: created},
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, ExecutionSource: "verified", CreatedAt: created},
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, ExecutionRole: "dev", CreatedAt: created},
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, ExecutionLauncher: "claude", CreatedAt: created},
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, ExecutionHost: "herdr", CreatedAt: created},
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, ExecutionAgent: "claude", CreatedAt: created},
+		{Source: db.DecisionManual, Choice: "Apply fix", GrantsExecute: true, ExecutionWorkspace: "/code/app", CreatedAt: created},
+		{Source: db.DecisionCard, Choice: "Apply fix", GrantsExecute: true, SupersededBy: "dec_next", CreatedAt: created},
+		{Source: db.DecisionCard, Choice: "Apply fix", GrantsExecute: true, CreatedAt: at},
+	} {
+		if got, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{row}, at); ok {
+			t.Fatalf("non-owner or scoped row authorized writable work: %+v -> (%v, %v)", row, got, ok)
+		}
 	}
 }
 
@@ -244,6 +285,46 @@ func TestRecordAndCheckNoReportChannel(t *testing.T) {
 	}
 	if empty := RecordNoReportChannel(cleared, "box", "s2", true); empty != nil {
 		t.Fatalf("removing last session = %v, want nil", empty)
+	}
+}
+
+func TestRecordAndHasVerifiedReportChannel(t *testing.T) {
+	if HasVerifiedReportChannel(nil, nil, "box", "s1") {
+		t.Fatal("nil lists must stay unverified (fail-closed)")
+	}
+	if got := RecordVerifiedReportChannel(nil, "", "s1", true); len(got) != 0 {
+		t.Fatalf("empty machine should be ignored: %v", got)
+	}
+	if got := RecordVerifiedReportChannel(nil, "box", "", true); len(got) != 0 {
+		t.Fatalf("empty session should be ignored: %v", got)
+	}
+
+	verified := RecordVerifiedReportChannel(nil, "box", "s1", true)
+	if len(verified) != 1 || verified[0] != "box/s1" {
+		t.Fatalf("RecordVerifiedReportChannel add = %v, want [box/s1]", verified)
+	}
+	if again := RecordVerifiedReportChannel(verified, "box", "s1", true); len(again) != 1 {
+		t.Fatalf("duplicate add grew slice: %v", again)
+	}
+	verified2 := RecordVerifiedReportChannel(verified, "box", "s2", true)
+	if len(verified) != 1 {
+		t.Fatalf("RecordVerifiedReportChannel mutated caller slice: %v", verified)
+	}
+	if !HasVerifiedReportChannel(verified2, nil, "box", "s1") || !HasVerifiedReportChannel(verified2, nil, "box", "s2") {
+		t.Fatalf("positively recorded sessions should verify: %v", verified2)
+	}
+	if HasVerifiedReportChannel(verified2, nil, "box", "s3") {
+		t.Fatal("unmarked session must remain unverified (fail-closed)")
+	}
+	if HasVerifiedReportChannel(verified2, []string{"box/s1"}, "box", "s1") {
+		t.Fatal("negative no-report record must override contradictory positive record")
+	}
+	cleared := RecordVerifiedReportChannel(verified2, "box", "s1", false)
+	if len(cleared) != 1 || cleared[0] != "box/s2" {
+		t.Fatalf("removing s1 = %v, want [box/s2]", cleared)
+	}
+	if empty := RecordVerifiedReportChannel(cleared, "box", "s2", false); empty != nil {
+		t.Fatalf("removing last verified session = %v, want nil", empty)
 	}
 }
 
@@ -423,5 +504,68 @@ func TestParentCloseoutReadyRespectsFollowUpStartFailure(t *testing.T) {
 	}
 	if !ParentCloseoutReady(true, 2, func(int) bool { return false }) {
 		t.Fatal("parent with all terminal children should be closeout ready")
+	}
+}
+
+func TestInternalClosedReadonlyEligible(t *testing.T) {
+	for _, tc := range []struct {
+		by, trigger                             string
+		reconstructed, requested, scopeDecision bool
+		rows                                    []db.TodoDecisionRow
+		want                                    bool
+	}{
+		{by: "assistant", trigger: "supervision", want: true},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionAgent}, {Source: db.DecisionOutcome}}, want: true},
+		{by: "routine", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionCard, SupersededBy: "later"}}, want: true},
+		{by: "leader", trigger: "supervision", reconstructed: true},
+		{by: "leader", trigger: "supervision", requested: true},
+		{by: "leader", trigger: "supervision", scopeDecision: true},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionCard}}},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionAgent}, {Source: db.DecisionThread}}},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: db.DecisionManual}}},
+		{by: "leader", trigger: "supervision", rows: []db.TodoDecisionRow{{Source: "other"}}},
+	} {
+		if got := InternalClosedReadonlyEligible(tc.by, tc.trigger, tc.reconstructed, tc.requested, tc.scopeDecision, tc.rows); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+	for _, by := range []string{"", "owner", "unknown", "hub", "other"} {
+		if InternalClosedReadonlyEligible(by, "supervision", false, false, false, nil) {
+			t.Errorf("accepted %q", by)
+		}
+	}
+	for _, trigger := range []string{"", "conversation", "meeting", "notice", "routine", "followup", "wake"} {
+		if InternalClosedReadonlyEligible("leader", trigger, false, false, false, nil) {
+			t.Errorf("accepted %q", trigger)
+		}
+	}
+}
+
+func TestReadonlyClosedAdmit(t *testing.T) {
+	ctx, a := CollectReadonlyClosed(t.Context())
+	if ReadonlyClosedFrom(ctx) != a || ReadonlyClosedFrom(t.Context()) != nil || a.MatchedTodoIDs() != nil {
+		t.Fatal("admission escaped its request")
+	}
+	if !a.Match(0, "b") || !a.Match(1, "a") || !a.Match(1, "b") || a.WasApproved(0, "b") || a.Recheck(0, "plan", nil, nil) != nil {
+		t.Fatal("invalid collection")
+	}
+	ids := a.MatchedTodoIDs()
+	if !slices.Equal(ids, []string{"a", "b"}) {
+		t.Fatal(ids)
+	}
+	ids[0] = "other"
+	a.Freeze("plan", "host")
+	a.Freeze("other", "other")
+	if !a.WasApproved(1, "a") || !a.Match(0, "b") || a.Match(0, "a") || a.Match(1, "c") || a.Match(2, "b") {
+		t.Fatal("changed the audited pairs")
+	}
+	allowed := func(machine string) bool { return machine == "host" }
+	valid := func(string) bool { return true }
+	if err := a.Recheck(1, "plan", allowed, valid); err != nil {
+		t.Fatal(err)
+	}
+	if a.Recheck(1, "wrong", allowed, valid) == nil || a.Recheck(1, "plan", func(string) bool { return false }, valid) == nil ||
+		a.Recheck(1, "plan", allowed, func(id string) bool { return id == "a" }) == nil {
+		t.Fatal("accepted a changed plan, caller or review")
 	}
 }

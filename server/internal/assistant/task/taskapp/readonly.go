@@ -41,21 +41,115 @@ func CheckReadonlyReuse(id, continuesWhy string, askedMode *string, capability s
 	return true, nil
 }
 
-// OwnerReadonlyApproval returns the time of an explicit execute grant made after the read-only dispatch.
-// Ordinary owner engagement is not permission to widen a task: only a live decision row marked grants_execute can
-// authorize the supervisor's writable continuation. Scoped execution decisions are usable only through the matching
-// scope and target check.
+// OwnerReadonlyApproval returns the time of an explicit unscoped owner execute grant made after the read-only
+// dispatch. Ordinary owner engagement is not permission to widen a task: only a live decision row from an owner source
+// (manual, card, thread) marked grants_execute with no execution target or provenance fields may authorize the
+// supervisor's writable continuation. SourceMachine, SourceSession and SourceMessage remain allowed because owner
+// card and relayed decisions record them. Scoped execution decisions authorize only the bound continuation whose
+// scope and target are checked against that grant, never a separate writable task.
 func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (time.Time, bool) {
 	if readonlyAt.IsZero() {
 		return time.Time{}, false
 	}
 	for _, row := range rows {
-		if !row.GrantsExecute || row.ExecutionMode != "" || row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
+		if !row.GrantsExecute || row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) || !unscopedOwnerGrant(row) {
 			continue
 		}
 		return row.CreatedAt, true
 	}
 	return time.Time{}, false
+}
+
+// unscopedOwnerGrant reports whether row is an owner-authored execute grant with no execution target or source
+// fields. SourceMachine/SourceSession/SourceMessage identify where an owner answer was recorded and do not scope it.
+func unscopedOwnerGrant(row db.TodoDecisionRow) bool {
+	switch row.Source {
+	case db.DecisionManual, db.DecisionCard, db.DecisionThread:
+	default:
+		return false
+	}
+	return row.ExecutionMode == "" && row.ExecutionSource == "" && row.ExecutionRole == "" &&
+		row.ExecutionLauncher == "" && row.ExecutionHost == "" && row.ExecutionAgent == "" && row.ExecutionWorkspace == ""
+}
+
+// InternalClosedReadonlyEligible only accepts original, internally commissioned reviews.
+// An agent note or outcome supplies no authority. Any live owner input keeps the gate.
+func InternalClosedReadonlyEligible(startedBy, trigger string, reconstructed, requested, scopeDecision bool, rows []db.TodoDecisionRow) bool {
+	if reconstructed || requested || scopeDecision || trigger != "supervision" {
+		return false
+	}
+	switch startedBy {
+	case "leader", "assistant", "routine":
+		return !slices.ContainsFunc(rows, func(row db.TodoDecisionRow) bool {
+			return row.SupersededBy == "" && row.Source != db.DecisionAgent && row.Source != db.DecisionOutcome
+		})
+	}
+	return false
+}
+
+type readonlyClosedKey struct{}
+
+// ReadonlyClosedAdmit collects matches during synchronous preflight. After the audit
+// the same request can only recheck the recorded pairs for that plan.
+type ReadonlyClosedAdmit struct {
+	planID, callerMachine string
+	matches               map[int][]string
+}
+
+func CollectReadonlyClosed(ctx context.Context) (context.Context, *ReadonlyClosedAdmit) {
+	a := &ReadonlyClosedAdmit{matches: make(map[int][]string)}
+	return context.WithValue(ctx, readonlyClosedKey{}, a), a
+}
+
+func ReadonlyClosedFrom(ctx context.Context) *ReadonlyClosedAdmit {
+	a, _ := ctx.Value(readonlyClosedKey{}).(*ReadonlyClosedAdmit)
+	return a
+}
+
+func (a *ReadonlyClosedAdmit) MatchedTodoIDs() []string {
+	var ids []string
+	if a != nil {
+		for _, matched := range a.matches {
+			ids = append(ids, matched...)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+func (a *ReadonlyClosedAdmit) Freeze(planID, machine string) {
+	if a.planID == "" {
+		a.planID, a.callerMachine = planID, machine
+	}
+}
+
+func (a *ReadonlyClosedAdmit) WasApproved(index int, id string) bool {
+	return a.planID != "" && slices.Contains(a.matches[index], id)
+}
+
+// Match never extends an audited admission to a different task or review.
+func (a *ReadonlyClosedAdmit) Match(index int, id string) bool {
+	if a.planID != "" {
+		return a.WasApproved(index, id)
+	}
+	if !slices.Contains(a.matches[index], id) {
+		a.matches[index] = append(a.matches[index], id)
+	}
+	return true
+}
+
+// Recheck also covers a review that disappeared from matching after preflight.
+func (a *ReadonlyClosedAdmit) Recheck(index int, planID string, allowed func(string) bool, eligible func(string) bool) error {
+	if a == nil || a.planID == "" || len(a.matches[index]) == 0 {
+		return nil
+	}
+	trusted := planID == a.planID && allowed(a.callerMachine)
+	for _, id := range a.matches[index] {
+		if !trusted || !eligible(id) {
+			return i18n.Err("assistant-tasks.readonly_overlap_closed", i18n.Args{"todo": id})
+		}
+	}
+	return nil
 }
 
 // AdvanceReadonlyFallback tracks the latest non-resume agent link timestamp separately
@@ -159,6 +253,29 @@ func ReadonlyContinuationMode(stopped, independent, supervisorWithinCeiling, tru
 	return stopped && independent && supervisorWithinCeiling && trusted
 }
 
+// AllowReadonlyContinuation reports whether a read-only task may transition to a fresh writable
+// continuation without an owner Start card: either under a clean autonomous supervisor (which may
+// replace an idle predecessor on the same machine within its capability ceiling), or via guided
+// ReadonlyContinuationMode after confirming the predecessor is stopped.
+func AllowReadonlyContinuation(
+	autonomousAllowed, independent, supervisorWithinCeiling, hasActiveAgent bool,
+	stopPresence func() (proto.Session, bool, bool, error),
+	trusted func() bool,
+) bool {
+	if autonomousAllowed && independent && supervisorWithinCeiling {
+		return true
+	}
+	_, stopped, listed, err := stopPresence()
+	return ReadonlyContinuationMode(listed && stopped && err == nil && !hasActiveAgent, independent, supervisorWithinCeiling, trusted())
+}
+
+// ReadonlyPlanAutoStartAllowed reports whether a task_plan containing a read-only to writable scope
+// change may proceed to audited automatic start: either through guided fleet autonomy (eligible) or
+// through a clean autonomous supervisor whose read-only continuations are all approved (!hardGate && fresh).
+func ReadonlyPlanAutoStartAllowed(readonlyChange, eligible, hardGate, fresh, autonomousAllowed bool) bool {
+	return !readonlyChange || eligible || (!hardGate && fresh && autonomousAllowed)
+}
+
 type auditedStartKey struct{}
 
 func WithAuditedStart(ctx context.Context, machine string) context.Context {
@@ -190,6 +307,38 @@ func RecordNoReportChannel(existing []string, machine, session string, hasChanne
 		return existing
 	}
 	return append(slices.Clone(existing), key)
+}
+
+// RecordVerifiedReportChannel updates the set of worker session keys ("<machine>/<session>")
+// positively verified at dispatch to have a scoped reporting entry (MCP or a verified CLI
+// executable). When hasChannel is false, the session is removed from the positive set.
+// Omitted or unmarked sessions remain unverified (fail-closed).
+func RecordVerifiedReportChannel(existing []string, machine, session string, hasChannel bool) []string {
+	if machine == "" || session == "" {
+		return existing
+	}
+	key := machine + "/" + session
+	if !hasChannel {
+		out := slices.DeleteFunc(slices.Clone(existing), func(s string) bool { return s == key })
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	if slices.Contains(existing, key) {
+		return existing
+	}
+	return append(slices.Clone(existing), key)
+}
+
+// HasVerifiedReportChannel reports whether (machine, session) has positive dispatch-time
+// verification of a scoped reporting channel and is not marked as lacking one.
+func HasVerifiedReportChannel(verifiedSessions, noReportSessions []string, machine, session string) bool {
+	if machine == "" || session == "" {
+		return false
+	}
+	key := machine + "/" + session
+	return slices.Contains(verifiedSessions, key) && !slices.Contains(noReportSessions, key)
 }
 
 // AllWorkersConfirmedNoReportChannel reports whether a read-only task's non-review

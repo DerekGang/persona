@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -86,11 +87,11 @@ func (s *Service) delegatePolicyBlocked(ctx context.Context, ix proto.Interactio
 		return true
 	}
 	machine := s.canonical(ix.MachineID)
-	if t, open := s.openTodoOfAgent(machine, ix.SessionID); open && s.todoPolicyBlocked(ctx, machine, t) {
+	if t, open := s.todos.activeTodo([2]string{machine, ix.SessionID}); open && s.todoPolicyBlocked(ctx, machine, t) {
 		return true
 	}
 	if ix.MachineID != "" && ix.MachineID != machine {
-		if t, open := s.openTodoOfAgent(ix.MachineID, ix.SessionID); open && s.todoPolicyBlocked(ctx, ix.MachineID, t) {
+		if t, open := s.todos.activeTodo([2]string{ix.MachineID, ix.SessionID}); open && s.todoPolicyBlocked(ctx, ix.MachineID, t) {
 			return true
 		}
 	}
@@ -210,7 +211,7 @@ func (s *Service) delegateInput(ctx context.Context, ix proto.Interaction, c pro
 	} else if ix.TaskTitle != "" {
 		in.Task = ix.TaskTitle
 	}
-	in.Asks, in.Reply = s.recentTurns(ctx, ix.MachineID, ix.SessionID)
+	in.Asks, in.Reply = s.recentTurns(ctx, ix.MachineID, ix.SessionID, 3)
 	if in.Reply == "" {
 		in.Reply = textfmt.ClipMiddle(strings.TrimSpace(c.LastText), 800)
 	}
@@ -222,16 +223,16 @@ func (s *Service) delegateInput(ctx context.Context, ix proto.Interaction, c pro
 }
 
 // recentTurns are the user's messages in the agent's last few turns (oldest first, clipped) and its last reply.
-func (s *Service) recentTurns(ctx context.Context, machine, sid string) (asks []string, reply string) {
+func (s *Service) recentTurns(ctx context.Context, machine, sid string, n int) ([]string, string) {
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "turns": 3, "fold_work": true}, &res); err != nil {
+	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "turns": n, "fold_work": true}, &res); err != nil {
 		return nil, ""
 	}
-	return cardpolicy.RecentTurnsSummary(res.Items, textfmt.ClipMiddle)
+	return cardpolicy.RecentTurnsSummary(res.Items, textfmt.ClipMiddle, n)
 }
 
 // todoOfSession is the open todo the agent machine/sid works for, a task or not.
@@ -239,11 +240,12 @@ func (s *Service) todoOfSession(ctx context.Context, machine, sid string) (Todo,
 	if s.ensureTodosLoaded(ctx) != nil {
 		return Todo{}, false
 	}
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	t := s.todos.todos[s.todos.activeBySession[[2]string{machine, sid}]]
-	if t == nil || t.DoneAt != nil {
-		return Todo{}, false
-	}
-	return copyTodoLocked(t), true
+	return s.todos.openSessionTask(machine, sid)
+}
+
+// openSessionTask returns the open row bound to the session, copied for callers.
+func (b *todoBook) openSessionTask(machine, sid string) (Todo, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return todobook.OpenSessionTask(b.todos, b.activeBySession, machine, sid)
 }

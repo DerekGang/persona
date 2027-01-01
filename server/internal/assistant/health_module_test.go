@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/healthtell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -43,15 +42,10 @@ var healthRouteRequests = []struct{ method, path, body string }{
 	{"PUT", "/api/v1/assistant/health/archive/settings", ""},
 }
 
-type healthTellModuleTestStore struct {
-	*memStore
-	healthtell.TellStore
-}
-
 func TestHealthFollowsItsModule(t *testing.T) {
 	for _, claimed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("claimed=%v", claimed), func(t *testing.T) {
-			f, st := healthHub(), &healthTellModuleTestStore{memStore: &memStore{}, TellStore: &healthTellMemStore{}}
+			f, st := healthHub(), &memStore{}
 			s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
 			if claimed {
 				newClaimedHealthExt(s)
@@ -94,12 +88,6 @@ func TestHealthFollowsItsModule(t *testing.T) {
 				listed := slices.ContainsFunc(s.ToolsFor(context.Background(), "server", "sleep-000-0000"), func(t proto.Tool) bool { return t.Name == name })
 				if listed != claimed {
 					t.Errorf("%s listed = %v with claimed = %v", name, listed, claimed)
-				}
-			}
-			caps := withHealth([]string{assistantwire.CapabilityConfigOwn, assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityHealthItems}, s)
-			for _, capName := range []string{assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityHealthItems} {
-				if slices.Contains(caps, capName) != claimed {
-					t.Errorf("%s in capabilities %v with claimed = %v", capName, caps, claimed)
 				}
 			}
 		})

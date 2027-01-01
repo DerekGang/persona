@@ -931,6 +931,9 @@ func TestCLIQueryReadOnlyFalsePositives(t *testing.T) {
 		{"yq", "e", "-r", "-e", ".version"},
 		{"yq", "-c", "-C", ".name"},
 		{"yq", "-r", "--", ".name"},
+		{"yq", ".name", "-r"},
+		{"yq", ".items[0]", "-o", "json"},
+		{"yq", "eval", ".metadata.name", "--output-format=json", "-I", "2"},
 	}
 	for _, w := range allowedYqQuery {
 		if !YqQuery(w) {
@@ -974,6 +977,9 @@ func TestCLIQueryReadOnlyFalsePositives(t *testing.T) {
 		{"-o", "json", "-P", "-I", "2", ".", "a.yaml", "b.yaml"},
 		{"eval", "-o=json", ".version", "--", "config.yaml"},
 		{"-p=json", "-o=yaml", ".", "-"},
+		{".items[0]", "config.yaml", "-o", "json"},
+		{"eval", ".name", "config.yaml", "-r", "-P", "-I", "2"},
+		{"-p", "json", ".name", "data.json", "-o", "yaml"},
 	}
 	for _, args := range allowedYqReads {
 		if !YqReads(args) {
@@ -1918,6 +1924,22 @@ func TestLsofAndDockerReadOnlyFalsePositives(t *testing.T) {
 		}
 		if ContainerQuery(w[0]) {
 			t.Errorf("ContainerQuery(%q) = true, want false", line)
+		}
+	}
+}
+
+func TestDispatchStderrPipe(t *testing.T) {
+	for want, commands := range map[bool][]string{
+		true: {"git status 2>&1 | head -n 40", "cat data 2>&1 | jq ."},
+		false: {"cat data >file | head", "cat data 2>file | head", "cat data &>file | head",
+			"cat data 2>&1 >file | head", "cat data 2>&3 | head", "cat data 2>&1 | tee file"},
+	} {
+		for _, cmd := range commands {
+			_, dispatch := CheckedPipelineForDispatch(cmd, StreamFilter, nil, nil, true)
+			_, ordinary := CheckedPipelineWithOptions(cmd, StreamFilter, nil, nil, true)
+			if dispatch != want || ordinary != want {
+				t.Errorf("%q: dispatch %v, ordinary %v, want %v", cmd, dispatch, ordinary, want)
+			}
 		}
 	}
 }

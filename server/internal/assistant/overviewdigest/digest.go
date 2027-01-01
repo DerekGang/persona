@@ -165,7 +165,9 @@ func Build(in assistantwire.OverviewDigestInput) assistantwire.OverviewDigest {
 	clusterScore := make(map[string]int)
 	for i := range in.Items {
 		it := in.Items[i]
-		if !it.Open || superseded[it.ID] {
+		// Quiet decisions still belong in the totals and cluster populations,
+		// but shouldn't take a recommendation slot or add to cluster priority.
+		if !it.Open || superseded[it.ID] || it.Quiet && digestWaitKind(it) == assistantwire.OverviewDigestWaitDecision {
 			continue
 		}
 		key := clusterKey(&it, axis)
@@ -305,18 +307,6 @@ func compareRecheck(a, b bool) int {
 	}
 }
 
-// itemNeedsRecheck is the digest's side of the shared server decision freshness rule: an explicit terminal
-// lifecycle verdict (expired, recipient_invalid), a passed expires_at, a needs_recheck question after its 48h
-// revalidation window, or an owner wait of OverviewRecheckAfter or longer. It never closes the row.
-func itemNeedsRecheck(it assistantwire.OverviewDigestItem, now time.Time, waiting bool, waitingSec int64) bool {
-	since := it.WaitingSince
-	if since.IsZero() {
-		since = it.CreatedAt
-	}
-	group, _ := assistantwire.DecisionFreshness(it.LifecycleState, it.ExpiresAt, since, waiting, now)
-	return group == assistantwire.TodoFreshnessRecheck
-}
-
 // scoreItem scores one open to-do/ask/decision and returns the ranked item (without cluster/deep-link fields)
 // and its score. The reasons are appended in canonical precedence order.
 func scoreItem(it assistantwire.OverviewDigestItem, now time.Time, blockedChildren int) (assistantwire.OverviewPriorityItem, int) {
@@ -340,6 +330,9 @@ func scoreItem(it assistantwire.OverviewDigestItem, now time.Time, blockedChildr
 		}
 	}
 
+	group, verdict := it.SourceCheck.DecisionFreshness(it.LifecycleState, it.ExpiresAt, observedAt, !observedAt.IsZero(), now)
+	checkedAt := it.SourceCheck.CheckedAt(verdict)
+
 	// 1. Push grading P0/P1 when the root has a readily available level.
 	switch strings.ToLower(strings.TrimSpace(it.PushLevel)) {
 	case "p0":
@@ -360,6 +353,9 @@ func scoreItem(it assistantwire.OverviewDigestItem, now time.Time, blockedChildr
 		reasons = append(reasons, reason(CodeLifecycleExpired, &assistantwire.OverviewReasonParams{State: it.LifecycleState, Source: "state"}))
 		score += weightLifecycleExpired
 	case assistantwire.OverviewLifecycleNeedsRecheck:
+		if !checkedAt.IsZero() {
+			break // The source verdict below supersedes the background reminder.
+		}
 		params := &assistantwire.OverviewReasonParams{State: it.LifecycleState}
 		if !it.ReviewAt.IsZero() {
 			params.ReviewAt = it.ReviewAt.UTC().Format(time.RFC3339)
@@ -387,17 +383,25 @@ func scoreItem(it assistantwire.OverviewDigestItem, now time.Time, blockedChildr
 		if waitKind == assistantwire.OverviewDigestWaitAcceptance {
 			code = CodeAcceptanceWaitingAge
 		}
-		reasons = append(reasons, reason(code, &assistantwire.OverviewReasonParams{
+		params := &assistantwire.OverviewReasonParams{
 			AgeSeconds: waitingSec,
 			AgeHours:   ageHours,
 			AgeDays:    ageDays,
 			Kind:       it.Kind,
-		}))
+		}
+		// Keep the original wait clock separate from the latest source review.
+		if !checkedAt.IsZero() {
+			params.Source = verdict
+			params.ReviewAt = checkedAt.Format(time.RFC3339Nano)
+		}
+		reasons = append(reasons, reason(code, params))
 		score += weightOwnerWaitingBase + int(min(ageHours, weightWaitingHourCap))*weightWaitingHour
 	}
 
-	// 4. Business due/remind clocks overdue.
-	if !it.DueAt.IsZero() && it.DueAt.Before(now) {
+	// 4. Business due/remind clocks overdue. Suppress due_at overdue for queued, waiting_external,
+	// parked, delegated, or estimate-auto items so non-overdue backlog items do not dominate Top-N.
+	dueSuppressed := it.SkipDueOverdue || it.BoardBucket == string(assistantwire.TodoBoardSectionKeyWaiting)
+	if !dueSuppressed && !it.DueAt.IsZero() && it.DueAt.Before(now) {
 		reasons = append(reasons, reason(CodeOverdue, &assistantwire.OverviewReasonParams{
 			Field:          "due_at",
 			OverdueSeconds: max(int64(now.Sub(it.DueAt).Seconds()), 0),
@@ -452,7 +456,7 @@ func scoreItem(it assistantwire.OverviewDigestItem, now time.Time, blockedChildr
 		Priority:        it.Priority,
 		BlockedChildren: blockedChildren,
 		DueAt:           it.DueAt,
-		Recheck:         itemNeedsRecheck(it, now, waitKind != assistantwire.OverviewDigestWaitNone && !observedAt.IsZero(), waitingSec),
+		Recheck:         group == assistantwire.TodoFreshnessRecheck,
 	}
 	return pri, score
 }
@@ -655,4 +659,33 @@ func ageBucket(age time.Duration) string {
 // MarshalDigest is a small helper for the handler and tests: deterministic JSON with the same encoder settings.
 func MarshalDigest(d assistantwire.OverviewDigest) ([]byte, error) {
 	return json.Marshal(d)
+}
+
+// DigestCategoryNames builds a lookup map from persisted category IDs to display names.
+func DigestCategoryNames(categories []assistantwire.TodoCategory) map[string]string {
+	out := make(map[string]string, len(categories))
+	for _, c := range categories {
+		out[string(c.ID)] = c.Name
+	}
+	return out
+}
+
+// ApplyDigestItemHydration sets due-overdue suppression and hydrates outside-decision or stalled-acceptance state on item.
+func ApplyDigestItemHydration(item *assistantwire.OverviewDigestItem, section assistantwire.TodoBoardSectionKey,
+	startWaiting bool, waitingKind, supervisionState string, hasChildren, dueAuto, hasAsk, outsideWaits, stalledDone bool,
+	progressAt time.Time, criteria []db.TodoCriterion, now time.Time,
+) {
+	item.SkipDueOverdue = startWaiting || waitingKind == db.WaitingKindExternal ||
+		section == assistantwire.TodoBoardSectionKeyWaiting || supervisionState == "parked" ||
+		hasChildren || dueAuto
+	if hasAsk {
+		return
+	}
+	if outsideWaits {
+		item.AskWaiting = true
+		item.WaitingKind = assistantwire.OverviewDigestWaitDecision
+		item.Kind = assistantwire.OverviewDigestKindDecision
+	} else if stalledDone {
+		ApplyStalledAcceptance(item, progressAt, criteria, now)
+	}
 }

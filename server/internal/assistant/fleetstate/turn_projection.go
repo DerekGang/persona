@@ -46,7 +46,7 @@ func ClassifyTurnError(row *proto.Session, isUserError func(string) bool, isTran
 	if proto.UnrecoverableTurnErrorCode(row.TurnError) != "" {
 		row.TurnErrorKind = proto.TurnErrorUnrecoverable
 	}
-	if row.TurnErrorCode == proto.TurnErrorModelFallbackUnavailable {
+	if row.TurnErrorCode == proto.TurnErrorModelFallbackUnavailable || row.TurnErrorCode == proto.TurnErrorAccountRestricted {
 		row.TurnErrorKind = proto.TurnErrorUser
 	}
 	if row.TurnErrorKind == "" && isUserError(row.TurnErrorCode) && !isTransient(row.TurnError) {
@@ -119,4 +119,12 @@ func DecorateAwaits(sess *proto.Session, asks AskTextProvider) {
 		sess.Asks = asks.Of(sess.SessionID, sess.LastText)
 	}
 	sess.AwaitsReply = AwaitsReply(*sess)
+}
+
+// LateAnswer covers a completed turn whose working row was coalesced away,
+// or whose final transcript revision arrived after the first stopped row.
+func LateAnswer(row proto.Session, previous string, revision int64) bool {
+	return previous != "" && row.Assistant && !row.Starting && !row.IsDeleted() &&
+		(row.Status == proto.StatusDone || row.Status == proto.StatusIdle) &&
+		row.Rev > revision && row.LastText != "" && row.TurnError == ""
 }

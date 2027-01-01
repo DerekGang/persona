@@ -6,9 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 	"unsafe"
 
+	"github.com/nwverse/persona/server/internal/osproc"
 	"golang.org/x/sys/windows"
 )
 
@@ -94,17 +96,13 @@ func ReadWinProc(pid uint32, keys []string) (WinProc, error) {
 	}
 	p.cwd = TrimDirSep(cwd)
 	if len(keys) > 0 {
-		size := WinWord(params, unsafe.Offsetof(rp.EnvironmentSize))
-		if size > maxProcEnv {
-			p.envComplete = false
-			size = maxProcEnv
-		}
-		if size == 0 {
-			p.envComplete = false
-		} else if block, err := readMem(h, WinWord(params, unsafe.Offsetof(rp.Environment)), size); err == nil && uintptr(len(block)) == size {
-			p.env = PickEnv(utf16Bytes(block), keys)
-			p.envComplete = true
-		}
+		p.env, p.envComplete = readProcEnv(
+			func(addr, n uintptr) ([]byte, error) { return readMem(h, addr, n) },
+			WinWord(params, unsafe.Offsetof(rp.Environment)),
+			WinWord(params, unsafe.Offsetof(rp.EnvironmentSize)),
+			maxProcEnv,
+			keys,
+		)
 	}
 	return p, nil
 }
@@ -181,4 +179,18 @@ func ReadUnicodeStringWith(read func(uintptr, uintptr) ([]byte, error), b []byte
 		return "", fmt.Errorf("%w: read %d of %d Unicode bytes", ErrIncompleteWinProcRead, len(text), n)
 	}
 	return utf16Bytes(text), nil
+}
+
+// HereProcessReadable reports whether an unreadable process still runs in this logon session: an elevated process of
+// this user is readable via the session, while an exited process or one in another session (another user, a service)
+// holds none of this user's files.
+func HereProcessReadable(pid int) bool {
+	if !osproc.Alive(pid) {
+		return false
+	}
+	var mine, theirs uint32
+	if windows.ProcessIdToSessionId(uint32(os.Getpid()), &mine) != nil || windows.ProcessIdToSessionId(uint32(pid), &theirs) != nil {
+		return true
+	}
+	return mine == theirs
 }

@@ -307,3 +307,34 @@ func cloneOutboxResult(result assistantwire.NotifyResult) assistantwire.NotifyRe
 func UnknownOutboxResult() assistantwire.NotifyResult {
 	return assistantwire.NotifyResult{OK: true, Unknown: true}
 }
+
+// Retry reports whether a failed operation receipt should be forgotten so a safe retry can run again.
+// Keep uncertain starts bound and message refusals available until the next POST.
+func Retry(kind string, body []byte) bool {
+	var res struct {
+		Code      string `json:"code"`
+		Delivered string `json:"delivered"`
+		Retryable bool   `json:"retryable"`
+	}
+	_ = json.Unmarshal(body, &res)
+	offline, inDoubt := res.Code == assistantwire.CodeAssistantOffline, res.Code == assistantwire.CodeAssistantInDoubt
+	gotNothing := res.Delivered == "none" && res.Retryable
+	if receipt, ok := assistantwire.BodyIDReceiptByKind(assistantwire.OperationKind(kind)); ok && receipt.RetryWhenOffline {
+		return offline
+	}
+	switch kind {
+	case "todo_answer", "todo_create":
+		return offline || res.Code == assistantwire.CodeTaskContractsUnavailable
+	case "choose", "message", "todo_route":
+		return offline
+	case "modes":
+		return offline || gotNothing
+	case "assistant_start":
+		return gotNothing && !inDoubt
+	case "clarify", "inbox_handoff":
+		return offline || inDoubt || gotNothing
+	case "inbox_reply":
+		return offline || inDoubt
+	}
+	return false
+}

@@ -17,8 +17,10 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/updateprogram/upgradetest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
@@ -61,9 +63,9 @@ func TestClientAdmissionIdentity(t *testing.T) {
 			VoiceFallback: func(signed string) string {
 				r := httptest.NewRequest(http.MethodGet, signed, nil)
 				p, _, _ := h.verifySignedURL(r)
-				p, _ = decodePeerAuth(encodePeerAuth(p))
+				id, _ := federation.DecodePeerAuth(federation.EncodePeerAuth(peerIdentityOf(p)))
 				w := httptest.NewRecorder()
-				if p = peerAuthFromWire(peerAuthToWire(p)); p.signed == nil {
+				if p = principalOfPeer(id); p.signed == nil {
 					return "signature lost"
 				}
 				if h.admitClient(w, r, p) != nil {
@@ -197,14 +199,20 @@ func TestClientAdmissionNoDatabaseSideEffects(t *testing.T) {
 	}
 	waitNoWriteInFlight(t, hub)
 	after, nextRevision, nextCredential := snapshot()
-	if before != after || revision != nextRevision || !reflect.DeepEqual(credential, nextCredential) || hub.events != nil {
-		t.Fatal("rejected traffic changed a setting, device row or event stream")
+	created := false
+	_, beforeSeq, _, _ := hub.replay.Resume("", 0, false, func(int) string {
+		created = true
+		return "probe"
+	})
+	if before != after || revision != nextRevision || !reflect.DeepEqual(credential, nextCredential) || !created || beforeSeq != 0 {
+		t.Fatalf("rejected traffic changed a setting, device row or event stream: created=%v seq=%d", created, beforeSeq)
 	}
 	got := admissionRequest(handler, "PUT", "/api/v1/read-settings", token, admissionHeaders())
 	waitNoWriteInFlight(t, hub)
 	updated, _, _ := snapshot()
-	if got.Code != http.StatusOK || !updated.Manual || hub.events == nil {
-		t.Fatalf("admitted write did not persist and broadcast: %d %s", got.Code, got.Body)
+	_, afterSeq, _, _ := hub.replay.Resume("", 0, false, randomHex)
+	if got.Code != http.StatusOK || !updated.Manual || afterSeq <= beforeSeq {
+		t.Fatalf("admitted write did not persist and broadcast: %d %s seq=%d", got.Code, got.Body, afterSeq)
 	}
 }
 
@@ -213,7 +221,10 @@ func TestClientAdmissionBeforeReplay(t *testing.T) {
 	hub.broadcast(map[string]any{"type": "todos"})
 	server := httptest.NewServer(hub.routes())
 	defer server.Close()
-	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/ws?event_seq=0&event_stream=" + hub.events.stream
+	hub.mu.Lock()
+	stream, _, _, _ := hub.replay.Resume("", 0, false, randomHex)
+	hub.mu.Unlock()
+	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/ws?event_seq=0&event_stream=" + stream
 	check := func(query string, headers http.Header, code string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -356,9 +367,9 @@ func TestClientAdmissionRecovery(t *testing.T) {
 			t.Errorf("%s: %d %s", route.path, got.Code, got.Body)
 		}
 	}
-	hub.upd.loaded, hub.upd.settings.Source = true, "web-dev"
-	hub.upd.target = func() (string, error) { return filepath.Join(hub.cfg.dir, "personad"), nil }
-	hub.upd.devRun = func(_ context.Context, _ *update.DevelopmentConfig, _, operation string, _ map[string]any, _ any, _ func(), _ func(update.DevelopmentProgress)) error {
+	hub.upd.Loaded, hub.upd.Settings.Source = true, "web-dev"
+	hub.upd.Target = func() (string, error) { return filepath.Join(hub.cfg.dir, "personad"), nil }
+	hub.upd.DevRun = func(_ context.Context, _ *update.DevelopmentConfig, _, operation string, _ map[string]any, _ any, _ func(), _ func(update.DevelopmentProgress)) error {
 		if operation != "backup_scope" {
 			t.Fatalf("unexpected operation: %s", operation)
 		}
@@ -403,11 +414,11 @@ func TestClientAdmissionSwitchDrainsWithoutDatabaseCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	handover := make(chan struct{})
-	hub.upd.handover = func(context.Context, string, int64) error {
+	hub.upd.Handover = func(context.Context, string, int64) error {
 		close(handover)
 		return errors.New("standby failed")
 	}
-	if _, err := hub.upd.check(ctx); err != nil {
+	if _, err := hub.upd.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
 	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -423,7 +434,7 @@ func TestClientAdmissionSwitchDrainsWithoutDatabaseCutover(t *testing.T) {
 		admissionRequest(writer, "PUT", "/api/v1/read-settings", hub.cfg.Token, headers)
 	}()
 	<-entered
-	if err := hub.upd.begin(ctx, true); err != nil {
+	if err := hub.upd.Begin(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	waitForUpdate(t, hub.upd, "old slot to stop admitting work", func() bool {
@@ -462,7 +473,7 @@ func TestClientAdmissionSwitchDrainsWithoutDatabaseCutover(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("handover did not follow the drain")
 	}
-	waitForUpdate(t, hub.upd, "failed standby rollback", func() bool { return hub.upd.view().State == "failed" })
+	waitForUpdate(t, hub.upd, "failed standby rollback", func() bool { return hub.upd.View().State == "failed" })
 	if got := admissionRequest(handler, "GET", "/api/v1/read-settings", hub.cfg.Token, headers); got.Code != http.StatusOK {
 		t.Fatalf("admission did not recover after rollback: %d", got.Code)
 	}

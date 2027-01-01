@@ -3,6 +3,8 @@
  * Zero ArkUI dependencies so host Node test suites can test formatting and truncation directly.
  */
 
+import { stripHubUrlCredentialsInText } from './HubUrlScrub.ts';
+
 export const CHAT_EXPORT_DEFAULT_LIMIT = 20000;
 
 export interface ChatExportMessageInput {
@@ -99,12 +101,21 @@ function unclosedFenceCloser(text: string): string {
   return open ? open.ch.repeat(open.len) : '';
 }
 
+function closeUnclosedFence(text: string): string {
+  const closer = unclosedFenceCloser(text);
+  return closer ? text + '\n' + closer : text;
+}
+
+function singleLineLabel(raw: string | undefined, fallback: string = ''): string {
+  return stripHubUrlCredentialsInText(raw || '').replace(/\s*[\r\n]+\s*/g, ' ').trim() || fallback;
+}
+
 export function truncateExportText(
   rawText: string,
   limit: number = CHAT_EXPORT_DEFAULT_LIMIT,
   noticeTemplate?: string
 ): { text: string; truncated: boolean } {
-  const normalized = (rawText || '').replace(/\r\n?/g, '\n').trim();
+  const normalized = stripHubUrlCredentialsInText(rawText || '').replace(/\r\n?/g, '\n').trim();
   if (!normalized) return { text: '', truncated: false };
   const effectiveLimit = typeof limit === 'number' && Number.isFinite(limit) && limit > 0
     ? Math.floor(limit)
@@ -114,11 +125,7 @@ export function truncateExportText(
     return { text: normalized, truncated: false };
   }
   const omitted = scalars.length - effectiveLimit;
-  let clipped = scalars.slice(0, effectiveLimit).join('').trimEnd();
-  const closer = unclosedFenceCloser(clipped);
-  if (closer) {
-    clipped += '\n' + closer;
-  }
+  const clipped = closeUnclosedFence(scalars.slice(0, effectiveLimit).join('').trimEnd());
   const notice = (noticeTemplate || '… ({omitted} characters truncated)')
     .replace('{omitted}', String(omitted))
     .replace('{limit}', String(effectiveLimit));
@@ -135,12 +142,12 @@ export function exportChatToMarkdown(
   messages: readonly ChatExportMessageInput[],
   options: ChatExportOptions = {}
 ): ChatExportResult {
-  const title = (options.title || '').trim() || 'Conversation';
-  const machine = (options.machineName || '').trim();
-  const model = (options.modelName || '').trim();
-  const userSpeaker = (options.userSpeaker || '').trim() || 'Me';
-  const assistantSpeaker = (options.assistantSpeaker || '').trim() || 'Assistant';
-  const workLabel = (options.workLabel || '').trim() || 'Work steps';
+  const title = singleLineLabel(options.title, 'Conversation');
+  const machine = singleLineLabel(options.machineName);
+  const model = singleLineLabel(options.modelName);
+  const userSpeaker = singleLineLabel(options.userSpeaker, 'Me');
+  const assistantSpeaker = singleLineLabel(options.assistantSpeaker, 'Assistant');
+  const workLabel = singleLineLabel(options.workLabel, 'Work steps');
   const includeTimestamps = options.includeTimestamps !== false;
   const includeWorkSteps = options.includeWorkSteps === true;
   const limit = options.limit ?? CHAT_EXPORT_DEFAULT_LIMIT;
@@ -171,9 +178,10 @@ export function exportChatToMarkdown(
       workStepCount++;
       const clipped = truncateExportText(content, limit, options.truncatedNotice);
       if (clipped.truncated) truncatedCount++;
+      const body = clipped.truncated ? clipped.text : closeUnclosedFence(clipped.text);
       const stamp = includeTimestamps ? formatExportTimestamp(msg.at) : '';
       const heading = stamp ? `### ${workLabel} · ${stamp}` : `### ${workLabel}`;
-      sections.push(`${heading}\n\n${clipped.text}`);
+      sections.push(`${heading}\n\n${body}`);
       continue;
     }
 
@@ -181,11 +189,12 @@ export function exportChatToMarkdown(
     if (!clipped.text) continue;
     if (clipped.truncated) truncatedCount++;
     messageCount++;
+    const body = clipped.truncated ? clipped.text : closeUnclosedFence(clipped.text);
 
-    const speaker = (msg.speaker || '').trim() || (msg.role === 'user' ? userSpeaker : assistantSpeaker);
+    const speaker = singleLineLabel(msg.speaker, msg.role === 'user' ? userSpeaker : assistantSpeaker);
     const stamp = includeTimestamps ? formatExportTimestamp(msg.at) : '';
     const heading = stamp ? `## ${speaker} · ${stamp}` : `## ${speaker}`;
-    sections.push(`${heading}\n\n${clipped.text}`);
+    sections.push(`${heading}\n\n${body}`);
   }
 
   return {
