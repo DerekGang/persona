@@ -152,12 +152,7 @@ func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
 		}
 	}
 	e.retries().projects.keep(live) // done, merged or gone in the meantime
-	sort.Slice(dirty, func(i, j int) bool {
-		if dirty[i].RefreshAsked != dirty[j].RefreshAsked {
-			return dirty[i].RefreshAsked
-		}
-		return dirty[i].Relevance > dirty[j].Relevance
-	})
+	orderProjectRefreshes(dirty, max)
 	n, calls := 0, 0
 	for _, p := range dirty {
 		if calls >= max || ctx.Err() != nil {
@@ -186,6 +181,45 @@ func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
 		}
 	}
 	return n
+}
+
+func orderProjectRefreshes(dirty []*Project, limit int) {
+	since := func(project *Project) time.Time {
+		if project.RewrittenAt.IsZero() {
+			return project.Created
+		}
+		return project.RewrittenAt
+	}
+	older := func(left, right *Project) bool {
+		if order := since(left).Compare(since(right)); order != 0 {
+			return order < 0
+		}
+		return left.Slug < right.Slug
+	}
+	sort.Slice(dirty, func(first, second int) bool {
+		left, right := dirty[first], dirty[second]
+		if left.RefreshAsked != right.RefreshAsked {
+			return left.RefreshAsked
+		}
+		if left.Relevance != right.Relevance {
+			return left.Relevance > right.Relevance
+		}
+		return older(left, right)
+	})
+	if limit < 2 || len(dirty) <= limit || dirty[limit-1].RefreshAsked {
+		return
+	}
+	oldest := limit - 1
+	for index, project := range dirty {
+		if !project.RefreshAsked && older(project, dirty[oldest]) {
+			oldest = index
+		}
+	}
+	if oldest >= limit {
+		waiting := dirty[oldest]
+		copy(dirty[limit:oldest+1], dirty[limit-1:oldest])
+		dirty[limit-1] = waiting
+	}
 }
 
 func (e *Engine) refreshProject(ctx context.Context, p *Project) error {

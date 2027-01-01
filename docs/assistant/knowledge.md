@@ -466,6 +466,10 @@ the failure times and notice receipt in `assistant.kb_outage` so they survive a 
      history, and a single minute longer than one call its newest part, as before. A compression that loses the race with
      messages archived while it runs leaves them pending and is due again once the chat is quiet or 50 more came
      (`compress_raced`), not at every round of a burst; duplicates removed later take their count off it too.
+   - Explicit project refreshes go first. Automatic refreshes normally follow relevance. When more projects are due than
+     a round with at least two calls can cover, one available automatic slot goes to the project waiting longest since
+     its last rewrite or, for its first rewrite, its creation (#52590). This gives new and less active projects a turn
+     without increasing the call limit. Equal relevance favors the longer wait, then the project slug.
    - A project rewritten less than `project_cooldown` (4h) ago stays dirty; every mark inside the window is one rewrite at its end.
      `rewritten_at` in its `meta.json` keeps the cooldown across restarts, as `dirty` keeps the mark. A `kb_update` (or
      `PUT /api/v1/kb/projects/{id}`) with `refresh: true`, the owner's request (the assistant asks on their behalf), sets
