@@ -605,7 +605,7 @@ repair worker may not edit baselines (`docs/operations/main-verification.md`), s
   such as `scripts/test/doc_sections_known.txt` and `scripts/test/committed_screenshots_baseline.txt` keep their own rules.
 - **Runtime package budget.** `TestDistBudget` builds only with the `releasecheck` tag. The `Dist budget` workflow
   runs it on every PR, and the release preflight runs it again. If the packages exceed the measured ceiling,
-  follow [Build and verify](development-workflow.md#build-and-verify) to account for the increase in the same PR.
+  follow [Build and verify](development-workflow.md#build-and-verify) to reduce their size or request a separate budget change.
 - **Apple's ratchets** (`TokenRatchetTests` and the other PersonaTests baselines, `scripts/test/apple_perf_baseline.json`,
   `scripts/test/apple_state_initial_values_baseline.json`, `scripts/test/apple_isolation_baseline.json`) still fail when a count falls
   below its baseline; they change in a separate PR verified on a Mac.

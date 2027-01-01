@@ -7,9 +7,10 @@ This is the complete change flow and local check reference for people and Agents
 
 - **Every change goes issue → claim → branch → PR → ready for `ma-review` / `ma-merge`** ("Development workflow" below). Code, docs and config alike;
   never commit, push, or merge directly to `main` around `ma-merge` (emergency bypasses are reserved for explicitly authorized maintainers).
-- **Persona Core is controlled**: a PR that changes a path in `schema/core-paths.txt` (tests-only changes excepted) carries the
-  `core-change` label and falsifiable Q1–Q3 answers under `## Why this must change the core`, enforced in `ma-review` / `ma-merge`
-  (`CONTRIBUTING.md`, "Changing Persona Core").
+- **Persona Core is controlled**: a PR that changes a tier-`core` path in `schema/core-paths.txt` carries the `core-change` label and
+  falsifiable Q1–Q3 answers under `## Why this must change the core`. `ma-review` / `ma-merge` enforce this for non-test changes.
+  Ordinary tests are exempt, but tests on the list's `guard` paths count as Core: add the label and answers and ask the Core owners
+  to review, even if no check asks. PR Fast Guards only reports what is missing in a notice (`CONTRIBUTING.md`, "Changing Persona Core").
 - **Old issue numbers**: `#N` in lines written up to 2026-11-07 (`git blame`) refers to the previous tracker; new text cites current numbers (`docs/operations/collaboration.md`, "Rules").
 - **TestFlight feedback**: issues from crash reports or testers' feedback get the `testflight` label (or a `[TestFlight]` title prefix),
   with a scrubbed body and a dedupe marker (`docs/operations/collaboration.md`, "TestFlight feedback").
@@ -116,7 +117,9 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
 - The `Dist budget` workflow runs `scripts/ci/dist_budget_check.sh` on every PR so branch protection can require
   `TestDistBudget measured ceiling` even when no runtime files changed (#26987). Reproduce the release check with
   `cd server && GOTOOLCHAIN=auto go test -tags releasecheck -count=1 -run '^TestDistBudget$' -v ./internal/runtimepkg`.
-  If the generated packages exceed the ceiling, update `const budget` in `server/internal/runtimepkg/dist_budget_test.go`
-  to the measured size in the same PR. Record the date, issue, previous size, new size and byte delta in the adjacent comment.
+  If the packages exceed the ceiling, reduce their size or propose a deliberate increase in a separate PR, as required by
+  the [release policy](release.md#publishing-personad-scriptsreleasepublishsh-2026-10-31). In that PR, set `const budget`
+  in `server/internal/runtimepkg/dist_budget_test.go` to the measured size and record the date, issue, previous size,
+  new size and byte delta beside it. Once the increase lands, sync the runtime PR with `main` and verify it again.
 - Releases: after upload, follow [Every release](release.md#every-release) with the printed build number.
   Verify Internal access and the external testing and Beta App Review status for that build before reporting the result.
