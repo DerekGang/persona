@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/reclaim"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/scan"
+	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -23,19 +24,11 @@ func terminalGrace() (grace time.Duration, override bool) {
 	return d, v != ""
 }
 
-type keptTabs map[string]keptStart
-
-// Kept reports a failed start's reservation under the connection lock.
-func (k *keptTabs) Kept(pane string) bool {
-	_, kept := (*k)[pane]
-	return kept
-}
-
 // reclaimer assembles the connection's terminal state and the existing
 // session reservations. Only automatic operations need a retention policy.
 func (n *Node) reclaimer() reclaim.Flow {
-	view := reclaim.NewLocal(&n.mu, &n.terminals, &n.panes, n.state, &n.terms, switchSessions{n}, &n.keptStarts, &n.settings, scan.PanePrefix)
-	return reclaim.New(view, n.hosts, n.execution(), n.switching(), n.paneGrants(), n, n, switchConnection{n}, n.peer, n.dir, n.boot.node)
+	view := reclaim.NewLocal(&n.mu, &n.terminals, &n.panes, n.state, &n.terms, switchSessions{n}, &n.sessionLaunch, &n.settings, scan.PanePrefix)
+	return reclaim.New(view, n.hosts, n.execution(), n.switching(), readonlyreport.NewPaneGrants(&n.reportGrants), n, n, switchConnection{n}, n.peer, n.dir, n.boot.node)
 }
 
 // TerminalConversation is the pane's surest Claude-like foreground process and the conversation its own session file

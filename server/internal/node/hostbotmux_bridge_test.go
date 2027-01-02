@@ -418,7 +418,7 @@ func TestHostRemovalDuringAListBuild(t *testing.T) {
 				seedLiveAgents(n, map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)})
 				setAgentsListMarker(n, sidA, true)
 				started, done := make(chan struct{}), make(chan struct{})
-				go func() { close(started); n.sessionList(t.Context(), false); close(done) }()
+				go func() { close(started); n.listing().List(t.Context(), false); close(done) }()
 				<-started
 				remove(n)
 				<-done
@@ -533,7 +533,7 @@ func TestBotmuxSendRoutesThroughPort(t *testing.T) {
 		writeTranscript(t, home, bmxCwd, sidA, time.Now().Add(-time.Minute), `{"type":"user","message":{"role":"user","content":"hi"}}`)
 		listSessions(t, n)
 		if c.asks {
-			n.activeAskTable().Enter(t.Context(), proto.Interaction{SessionID: sidA})
+			n.flow.Asks().Enter(t.Context(), proto.Interaction{SessionID: sidA})
 		}
 		if err := n.sender().Send(context.Background(), sidA, "继续", nil, c.opts); err != nil {
 			t.Fatalf("%s steer=%v: %v", c.status, c.opts.Steer, err)

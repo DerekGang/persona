@@ -12,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/transcripttail"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex/metadata"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -122,12 +124,12 @@ func TestClaudeResumeFollowsItsMode(t *testing.T) {
 	}
 
 	f.reset()
-	n.followClaudeResumeMode(startID, proto.ModeBypass, false) // the same mode: nothing to say
+	n.FollowClaudeResumeMode(startID, proto.ModeBypass, false) // the same mode: nothing to say
 	waitReports(n, "w1:p2")
 	if got := f.trace("pane.report_agent_session"); len(got) != 0 {
 		t.Fatalf("reported the same mode again: %v", got)
 	}
-	n.followClaudeResumeMode(startID, "acceptEdits", false) // shift+tab at the computer, seen by a hook
+	n.FollowClaudeResumeMode(startID, "acceptEdits", false) // shift+tab at the computer, seen by a hook
 	waitCalls(t, f, "pane.report_agent_session", 1)
 	waitReports(n, "w1:p2")
 	if got := f.trace("pane.report_agent_session"); len(got) != 1 || !strings.Contains(got[0], "--permission-mode acceptEdits") ||
@@ -137,8 +139,8 @@ func TestClaudeResumeFollowsItsMode(t *testing.T) {
 	if st, _ := recordtest.Get(n.state, startID); st.AppMode != "acceptEdits" || !st.AppModeExplicit {
 		t.Fatalf("record %+v, want acceptEdits kept for a node restart", st)
 	}
-	n.followClaudeResumeMode(startID, "not-a-mode", true)
-	n.followClaudeResumeMode(sidB, proto.ModeBypass, true) // no launch of Persona's
+	n.FollowClaudeResumeMode(startID, "not-a-mode", true)
+	n.FollowClaudeResumeMode(sidB, proto.ModeBypass, true) // no launch of Persona's
 	waitReports(n, "w1:p2")
 	if got := f.trace("pane.report_agent_session"); len(got) != 1 {
 		t.Fatalf("an unknown mode or another session reported: %v", got)
@@ -151,7 +153,7 @@ func TestClaudeResumeFollowsItsMode(t *testing.T) {
 	waitCalls(t, f, "pane.report_agent_session", 2)
 	waitReports(n, "w1:p4")
 	f.reset()
-	n.followClaudeResumeMode(plain, proto.ModeBypass, false)
+	n.FollowClaudeResumeMode(plain, proto.ModeBypass, false)
 	waitReports(n, "w1:p4")
 	if got := f.trace("pane.report_agent_session"); len(got) != 0 {
 		t.Fatalf("a hook escalated a launch without a mode: %v", got)
@@ -159,7 +161,7 @@ func TestClaudeResumeFollowsItsMode(t *testing.T) {
 	if st, _ := recordtest.Get(n.state, plain); st.AppMode != "" || st.AppModeExplicit {
 		t.Fatalf("record %+v escalated", st)
 	}
-	n.followClaudeResumeMode(plain, "acceptEdits", true)
+	n.FollowClaudeResumeMode(plain, "acceptEdits", true)
 	waitCalls(t, f, "pane.report_agent_session", 1)
 	waitReports(n, "w1:p4")
 	if got := f.trace("pane.report_agent_session"); len(got) != 1 || !strings.Contains(got[0], "--permission-mode acceptEdits") {
@@ -172,15 +174,15 @@ func TestClaudeResumeFollowsItsMode(t *testing.T) {
 func TestClaudeResumeRecordLeavesTheTranscriptMode(t *testing.T) {
 	n, home := testNode(t)
 	recordtest.Put(n.state, startID, recordtest.Row{Pane: "w1:p2", Launcher: "work_claude", Cwd: home, AppMode: proto.ModeBypass, AppModeExplicit: true})
-	n.bindPaneSeen("w1:p2", sidB, time.Now) // also once another session has its pane
-	if mode, _ := n.currentModes(startID, quickMeta{mode: "acceptEdits", modeAt: time.Now()}); mode != "acceptEdits" {
+	n.BindPaneSeen("w1:p2", sidB, time.Now) // also once another session has its pane
+	if mode, _ := n.currentModes(startID, metadata.FromTail(transcripttail.QuickMeta{Mode: "acceptEdits", ModeAt: time.Now()})); mode != "acceptEdits" {
 		t.Fatalf("mode %q, want the transcript's", mode)
 	}
-	if mode, _ := n.currentModes(startID, quickMeta{}); mode != proto.ModeBypass {
+	if mode, _ := n.currentModes(startID, metadata.Meta{}); mode != proto.ModeBypass {
 		t.Fatalf("mode %q with no transcript mode, want the record's", mode)
 	}
 	recordtest.Put(n.state, sidB, recordtest.Row{Pane: "w1:p3", Launcher: "cx", AppMode: proto.ModeBypass})
-	if mode, _ := n.currentModes(sidB, quickMeta{mode: "acceptEdits", modeAt: time.Now()}); mode != proto.ModeBypass {
+	if mode, _ := n.currentModes(sidB, metadata.FromTail(transcripttail.QuickMeta{Mode: "acceptEdits", ModeAt: time.Now()})); mode != proto.ModeBypass {
 		t.Fatalf("a non-explicit record's AppMode lost: %q", mode)
 	}
 }
